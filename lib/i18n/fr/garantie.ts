@@ -1,9 +1,9 @@
 export const garantie = {
-  title: "Garantie gratuite de 5 ans",
-  description: "Enregistrez la garantie gratuite de 5 ans pour les téléviseurs Sony BRAVIA directement sur le portail officiel de Sony.",
-  section: "Sony BRAVIA – Garantie gratuite de 5 ans",
-  info: "Choisissez la langue souhaitée. La page d’enregistrement s’ouvrira dans un nouvel onglet sur le site officiel de Sony.",
+  title: "Enregistrement de la garantie",
+  description: "Enregistrez la garantie supplémentaire Sony BRAVIA pour vos clients sur le portail officiel Sony.",
+  section: "Garantie supplémentaire Sony BRAVIA",
+  info: "Choisissez la langue. L’enregistrement s’ouvrira dans un nouvel onglet sur le site officiel de Sony.",
   german: "Enregistrement en allemand",
   french: "Enregistrement en français",
-  note: "L’enregistrement s’effectue sur le site officiel de Sony. Les conditions de garantie et de participation de Sony s’appliquent.",
+  note: "L’enregistrement et le traitement des données clients s’effectuent exclusivement sur le site de Sony.",
 } as const;

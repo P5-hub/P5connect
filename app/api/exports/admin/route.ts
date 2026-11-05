@@ -3,6 +3,7 @@ export const runtime = "nodejs";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServer } from "@/utils/supabase/server";
 import * as XLSX from "xlsx";
+import { loadSofortrabattReport } from "@/lib/sofortrabatt-report";
 
 // -----------------------
 // 🧱 Type Definitions
@@ -250,6 +251,43 @@ export async function POST(req: NextRequest) {
       typeof search === "string"
         ? search.trim()
         : "";
+
+    if (exportType === "sofortrabatt") {
+      const claims = await loadSofortrabattReport(supabase, {
+        from: typeof from === "string" ? from : undefined,
+        to: typeof to === "string" ? to : undefined,
+        search: searchKey,
+      });
+      const columns = ["Antrag_ID", "Datum", "Händler_ID", "Händler", "Mail",
+        "Status", "Rabatt_Level", "Rabatt_CHF", "Produkte", "Kommentar", "Rechnung"];
+      const rows = claims.map((c) => ({
+        Antrag_ID: String(c.claim_id), Datum: c.submission_date ?? "",
+        Händler_ID: c.dealer_id ?? "", Händler: c.dealer_name ?? "",
+        Mail: c.dealer_email ?? "", Status: c.status ?? "",
+        Rabatt_Level: c.rabatt_level ?? "", Rabatt_CHF: Number(c.rabatt_betrag ?? 0),
+        Produkte: c.product_list ?? "", Kommentar: c.comment ?? "",
+        Rechnung: c.invoice_file_url ?? "",
+      }));
+      const ws = XLSX.utils.json_to_sheet(rows, { header: columns });
+      ws["!cols"] = columns.map((key) => ({ wch:
+        key === "Produkte" || key === "Kommentar" || key === "Rechnung" ? 60 : 24
+      }));
+      if (rows.length) ws["!autofilter"] = { ref: `A1:K${rows.length + 1}` };
+      for (let i = 0; i < rows.length; i++) {
+        const cell = ws[`H${i + 2}`];
+        if (cell) cell.z = '#,##0.00';
+      }
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Sofortrabatte");
+      const buffer = XLSX.write(wb, { type: "array", bookType: "xlsx" });
+      return new NextResponse(new Uint8Array(buffer), {
+        headers: {
+          "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "Content-Disposition": 'attachment; filename="sofortrabatt_export.xlsx"',
+          "Cache-Control": "no-store",
+        },
+      });
+    }
 
     // ------------------------------------------
     // 1) Header-Filter (identisch zur UI)
