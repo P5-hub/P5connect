@@ -1,6 +1,7 @@
-﻿"use client";
+"use client";
 
 import Link from "next/link";
+import { getSupabaseBrowser } from "@/lib/supabaseClient";
 import { useMemo, useState } from "react";
 import {
   Download,
@@ -20,7 +21,7 @@ import { useI18n } from "@/lib/i18n/I18nProvider";
 import AdminReportKPIs from "@/components/admin/AdminReportKPIs";
 import AdminRecentActivity from "@/components/admin/AdminRecentActivity";
 
-type ReportType = "bestellung" | "verkauf" | "projekt" | "support";
+type ReportType = "bestellung" | "verkauf" | "projekt" | "support" | "sofortrabatt";
 
 type AppliedFilters = {
   search: string;
@@ -42,11 +43,13 @@ function getTypeLabel(type: ReportType) {
   if (type === "verkauf") return "Verkäufe";
   if (type === "projekt") return "Projekte";
   if (type === "support") return "Support";
+  if (type === "sofortrabatt") return "Sofortrabatte";
   return type;
 }
 
 export default function ReportsPage() {
   const { t } = useI18n();
+  const supabase = useMemo(() => getSupabaseBrowser(), []);
 
   const defaultFromDate = useMemo(() => getDefaultFromDate(), []);
   const today = useMemo(() => getToday(), []);
@@ -207,8 +210,8 @@ export default function ReportsPage() {
             Standard Reports
           </div>
           <p className="mt-2 text-sm text-blue-700">
-            Übersicht und Export nach Bestellungen, Verkäufen, Projekten und
-            Support.
+            Übersicht und Export nach Bestellungen, Verkäufen, Projekten,
+            Support und Sofortrabatten.
           </p>
           <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-blue-100 bg-white/70 px-3 py-1 text-xs font-medium text-blue-700">
             <FileSpreadsheet className="h-3.5 w-3.5" />
@@ -283,6 +286,7 @@ export default function ReportsPage() {
               <option value="verkauf">Verkäufe</option>
               <option value="projekt">Projekte</option>
               <option value="support">Support</option>
+              <option value="sofortrabatt">Sofortrabatte</option>
             </select>
           </div>
 
@@ -317,7 +321,7 @@ export default function ReportsPage() {
             <Search className="absolute left-3 top-8 h-4 w-4 text-gray-400" />
             <input
               type="text"
-              placeholder="Händler, Produkt, EAN, Bestell-Nr., Referenz oder Kundennummer"
+              placeholder={exportType === "sofortrabatt" ? "Händler, Sony-Artikel, Produkt oder Antrag-ID" : "Händler, Produkt, EAN, Bestell-Nr., Referenz oder Kundennummer"}
               className="w-full rounded-md border border-gray-300 bg-white py-2 pl-9 pr-3 text-sm"
               value={searchTerm}
               onChange={(event) => setSearchTerm(event.target.value)}
@@ -373,6 +377,7 @@ export default function ReportsPage() {
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <div className="xl:col-span-12">
           <AdminReportKPIs
+            client={supabase}
             typ={appliedFilters.type}
             fromDate={appliedFilters.from}
             toDate={appliedFilters.to}
@@ -382,6 +387,7 @@ export default function ReportsPage() {
 
         <div className="xl:col-span-12">
           <AdminRecentActivity
+            client={supabase}
             typ={appliedFilters.type}
             fromDate={appliedFilters.from}
             toDate={appliedFilters.to}

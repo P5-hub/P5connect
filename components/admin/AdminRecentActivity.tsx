@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { loadSofortrabattReport } from "@/lib/sofortrabatt-report";
+import type { ReactNode } from "react";
 import { getSupabaseBrowser } from "@/lib/supabaseClient";
 import {
   Briefcase,
@@ -59,6 +61,7 @@ const ICONS: Record<string, any> = {
   verkauf: FileSpreadsheet,
   projekt: Briefcase,
   support: LifeBuoy,
+  sofortrabatt: FileSpreadsheet,
 };
 
 function formatCurrency(value: number) {
@@ -106,6 +109,8 @@ function getTitle(typ?: string) {
       return "Letzte Projektmeldungen";
     case "support":
       return "Letzte Support-Fälle";
+    case "sofortrabatt":
+      return "Letzte Sofortrabatt-Anträge";
     default:
       return "Letzte Vorgänge";
   }
@@ -121,6 +126,8 @@ function getEmptyText(typ?: string) {
       return "Keine Projektmeldungen für diese Filter gefunden.";
     case "support":
       return "Keine Support-Fälle für diese Filter gefunden.";
+    case "sofortrabatt":
+      return "Keine Sofortrabatt-Anträge für diese Filter gefunden.";
     default:
       return "Keine Vorgänge für diese Filter gefunden.";
   }
@@ -197,6 +204,10 @@ function getRowHref(row: Row) {
     return `/admin/reports/sellout?${params.toString()}`;
   }
 
+  if (row.typ === "sofortrabatt") {
+    return `/admin/sofortrabatt/${encodeURIComponent(row.id)}`;
+  }
+
   if (row.typ === "bestellung") {
     const status = getOrderStatusParam(row.status);
     return `/admin/bestellungen?status=${status}&search=${searchValue}`;
@@ -213,29 +224,66 @@ function getRowHref(row: Row) {
   return "/admin/reports";
 }
 
-export default function AdminRecentActivity({
+function ActivityEntry({ row, children, className }: {
+  row: Row; children: ReactNode; className: string;
+}) {
+  return <Link href={getRowHref(row)} prefetch={false} className={className}>{children}</Link>;
+}
+
+function AdminRecentActivity({
   typ,
   fromDate,
   toDate,
   search,
+  client,
 }: {
+  client?: ReturnType<typeof getSupabaseBrowser>;
   typ?: string;
   fromDate?: string;
   toDate?: string;
   search?: string;
 }) {
-  const supabase = getSupabaseBrowser();
+  const supabase = useMemo(() => client ?? getSupabaseBrowser(), [client]);
 
   const [rows, setRows] = useState<Row[]>([]);
+  const [page, setPage] = useState(1);
+  const pageSize = 50;
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const searchKey = useMemo(() => (search ?? "").trim(), [search]);
 
   useEffect(() => {
     let cancelled = false;
+    setPage(1);
 
     async function load() {
       setLoading(true);
+      setLoadError(null);
+      if (typ === "sofortrabatt") {
+        try {
+          const claims = await loadSofortrabattReport(supabase, {
+            from: fromDate, to: toDate, search: searchKey,
+          });
+          if (cancelled) return;
+          setRows(claims.map((c) => ({
+            id: String(c.claim_id), display_id: String(c.claim_id),
+            typ: "sofortrabatt", status: c.status,
+            created_at: c.submission_date ?? c.created_at ?? "",
+            total_amount: Number(c.rabatt_betrag ?? 0),
+            dealer_id: c.dealer_id, dealer_name: c.dealer_name,
+            product_names: c.product_list,
+          })));
+        } catch (error) {
+          if (cancelled) return;
+          console.error("Sofortrabatt-Verlauf:", error);
+          setRows([]);
+          setLoadError("Sofortrabatt-Anträge konnten nicht geladen werden.");
+        }
+        if (!cancelled) setLoading(false);
+        return;
+      }
+
 
       if (typ === "verkauf") {
         let query = supabase
@@ -375,6 +423,14 @@ export default function AdminRecentActivity({
     };
   }, [typ, fromDate, toDate, searchKey, supabase]);
 
+  const isSofortrabatt = typ === "sofortrabatt";
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const pageStart = (currentPage - 1) * pageSize;
+  const visibleRows = isSofortrabatt
+    ? rows.slice(pageStart, pageStart + pageSize)
+    : rows;
+
   if (loading) {
     return (
       <div className="rounded-xl border bg-white p-4 text-sm text-gray-500">
@@ -382,6 +438,8 @@ export default function AdminRecentActivity({
       </div>
     );
   }
+
+  if (loadError) return <div role="alert" className="rounded-xl border p-4 text-sm text-red-700">{loadError}</div>;
 
   if (!rows.length) {
     return (
@@ -399,7 +457,9 @@ export default function AdminRecentActivity({
             {getTitle(typ)}
           </h2>
           <p className="text-xs text-gray-500">
-            Maximal 50 Einträge gemäss aktuellem Filter.
+            {isSofortrabatt
+              ? `${pageStart + 1}–${Math.min(pageStart + pageSize, rows.length)} von ${rows.length} Anträgen`
+              : "Maximal 50 Einträge gemäss aktuellem Filter."}
           </p>
         </div>
 
@@ -415,14 +475,14 @@ export default function AdminRecentActivity({
       </div>
 
       <div className="space-y-2">
-        {rows.map((r) => {
+        {visibleRows.map((r) => {
           const Icon = ICONS[r.typ] ?? ShoppingCart;
-          const href = getRowHref(r);
+
 
           return (
-            <Link
+            <ActivityEntry
               key={r.id}
-              href={href}
+              row={r}
               className="block rounded-xl border bg-white px-3 py-3 text-sm shadow-sm transition hover:border-blue-200 hover:bg-blue-50/40"
             >
               <div className="flex items-start justify-between gap-4">
@@ -474,10 +534,33 @@ export default function AdminRecentActivity({
                   </div>
                 </div>
               </div>
-            </Link>
+            </ActivityEntry>
           );
         })}
       </div>
+
+      {isSofortrabatt ? (
+        <nav aria-label="Sofortrabatt-Anträge durchblättern"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white px-4 py-3">
+          <span aria-live="polite" className="text-sm text-gray-600">
+            {pageStart + 1}–{Math.min(pageStart + pageSize, rows.length)} von {rows.length} Anträgen
+            {" · "}Seite {currentPage} von {totalPages}
+          </span>
+          <div className="flex gap-2">
+            <button type="button" disabled={currentPage <= 1}
+              onClick={() => setPage(currentPage - 1)}
+              className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40">
+              Zurück
+            </button>
+            <button type="button" disabled={currentPage >= totalPages}
+              onClick={() => setPage(currentPage + 1)}
+              className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40">
+              Weiter
+            </button>
+          </div>
+        </nav>
+      ) : null}
     </div>
   );
 }
+export default memo(AdminRecentActivity);
