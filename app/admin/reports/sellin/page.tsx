@@ -36,6 +36,7 @@ type SellinProductTotal = {
   order_count: number | null;
   total_quantity: number | null;
   total_revenue: number | null;
+  total_invest: number | null;
   unique_dealer_count: number | null;
 
   standard_quantity: number | null;
@@ -57,6 +58,7 @@ type SellinDashboardTotals = {
   dealer_count: number | null;
   total_quantity: number | null;
   total_revenue: number | null;
+  total_invest: number | null;
   standard_quantity: number | null;
   display_quantity: number | null;
   messe_quantity: number | null;
@@ -73,6 +75,7 @@ type SellinDealerTotal = {
   order_count: number | null;
   total_quantity: number | null;
   total_revenue: number | null;
+  total_invest: number | null;
 
   standard_quantity: number | null;
   display_quantity: number | null;
@@ -139,6 +142,14 @@ function formatCurrency(value: number | null | undefined) {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+}
+
+function formatInvest(value: number | null | undefined) {
+  return value == null ? "–" : formatCurrency(value);
+}
+
+function investPerUnit(total: number | null | undefined, quantity: number | null | undefined) {
+  return total == null || !Number(quantity) ? null : Number(total) / Number(quantity);
 }
 
 function formatInteger(value: number | null | undefined) {
@@ -328,8 +339,8 @@ export default function SellinReportsPage() {
       };
 
       const [productsResult, totalsResult] = await Promise.all([
-        supabase.rpc("get_sellin_product_totals", rpcParams),
-        supabase.rpc("get_sellin_dashboard_totals", rpcParams),
+        supabase.rpc("get_sellin_product_totals_invest", rpcParams),
+        supabase.rpc("get_sellin_dashboard_totals_invest", rpcParams),
       ]);
 
       if (productsResult.error) throw productsResult.error;
@@ -382,7 +393,7 @@ export default function SellinReportsPage() {
 
     try {
       const { data, error } = await supabase.rpc(
-        "get_sellin_product_dealer_totals",
+        "get_sellin_product_dealer_totals_invest",
         {
           p_from: appliedFilters.fromDate,
           p_to: appliedFilters.toDate,
@@ -519,6 +530,8 @@ const exportProductsCsv = () => {
     "Display",
     "Messe",
     "Umsatz",
+    "Invest pro Stück",
+    "Invest Total",
     "Händler",
     "Bestellungen",
     "Positionen",
@@ -544,6 +557,8 @@ const exportProductsCsv = () => {
     row.display_quantity ?? 0,
     row.messe_quantity ?? 0,
     row.total_revenue ?? 0,
+    investPerUnit(row.total_invest, row.total_quantity) ?? "",
+    row.total_invest ?? "",
     row.unique_dealer_count ?? 0,
     row.order_count ?? 0,
     row.position_count ?? 0,
@@ -590,6 +605,8 @@ const exportProductsCsv = () => {
       "Display",
       "Messe",
       "Umsatz",
+    "Invest pro Stück",
+    "Invest Total",
       "Bestellungen",
       "Positionen",
       "Durchschnittspreis",
@@ -609,6 +626,8 @@ const exportProductsCsv = () => {
       row.display_quantity ?? 0,
       row.messe_quantity ?? 0,
       row.total_revenue ?? 0,
+    investPerUnit(row.total_invest, row.total_quantity) ?? "",
+    row.total_invest ?? "",
       row.order_count ?? 0,
       row.position_count ?? 0,
       row.avg_price ?? 0,
@@ -786,7 +805,9 @@ const exportProductsCsv = () => {
         </Card>
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-10">
+          <div className="space-y-3">
+          {/* Kommerzielle Kennzahlen */}
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
             <StatCard
               title="Produkte"
               value={formatInteger(dashboardTotals?.product_count)}
@@ -797,13 +818,29 @@ const exportProductsCsv = () => {
               value={formatInteger(dashboardTotals?.total_quantity)}
             />
 
-            <div className="xl:col-span-2">
-              <StatCard
-                title="Umsatz"
-                value={formatCurrency(dashboardTotals?.total_revenue)}
-              />
-            </div>
+            <StatCard
+              title="Umsatz"
+              value={formatCurrency(dashboardTotals?.total_revenue)}
+            />
 
+            <StatCard
+              title="Invest Total"
+              value={formatInvest(dashboardTotals?.total_invest)}
+            />
+
+            <StatCard
+              title="Ø Invest / Stück"
+              value={formatInvest(
+                investPerUnit(
+                  dashboardTotals?.total_invest,
+                  dashboardTotals?.total_quantity
+                )
+              )}
+            />
+          </div>
+
+          {/* Operative Kennzahlen */}
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
             <StatCard
               title="Händler"
               value={formatInteger(dashboardTotals?.dealer_count)}
@@ -834,6 +871,7 @@ const exportProductsCsv = () => {
               value={formatInteger(dashboardTotals?.messe_quantity)}
             />
           </div>
+        </div>
 
           <Card className="overflow-hidden rounded-2xl border border-gray-200">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-gray-50 px-4 py-3">
@@ -864,6 +902,8 @@ const exportProductsCsv = () => {
                       Menge total
                     </th>
                     <th className="px-4 py-3 text-right">Umsatz</th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">Invest / Stück</th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">Invest Total</th>
                     <th className="px-4 py-3 text-right">Händler</th>
                     <th className="px-4 py-3 text-right">
                       Konditionsmix
@@ -922,6 +962,8 @@ const exportProductsCsv = () => {
                           <td className="px-4 py-3 text-right">
                             {formatCurrency(product.total_revenue)}
                           </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">{formatInvest(investPerUnit(product.total_invest, product.total_quantity))}</td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap font-medium">{formatInvest(product.total_invest)}</td>
 
                           <td className="px-4 py-3 text-right">
                             {formatInteger(
@@ -948,7 +990,7 @@ const exportProductsCsv = () => {
 
                         {isSelected ? (
                           <tr className="bg-blue-50/40">
-                            <td colSpan={9} className="p-4">
+                            <td colSpan={11} className="p-4">
                               <ProductDealerSection
                                 product={product}
                                 dealers={dealerTotals}
@@ -969,7 +1011,7 @@ const exportProductsCsv = () => {
                   {!products.length ? (
                     <tr>
                       <td
-                        colSpan={9}
+                        colSpan={11}
                         className="px-4 py-10 text-center text-gray-500"
                       >
                         Keine Sell-in-Daten für die gewählten Filter
@@ -1056,6 +1098,8 @@ function ProductDealerSection({
                 <th className="px-4 py-3 text-left">KAM</th>
                 <th className="px-4 py-3 text-right">Menge</th>
                 <th className="px-4 py-3 text-right">Umsatz</th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">Invest / Stück</th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">Invest Total</th>
                 <th className="px-4 py-3 text-right">
                   Konditionsmix
                 </th>
@@ -1114,6 +1158,8 @@ function ProductDealerSection({
                       <td className="px-4 py-3 text-right">
                         {formatCurrency(dealer.total_revenue)}
                       </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">{formatInvest(investPerUnit(dealer.total_invest, dealer.total_quantity))}</td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap font-medium">{formatInvest(dealer.total_invest)}</td>
 
                       <td className="px-4 py-3">
                         <ModeBreakdown
@@ -1134,7 +1180,7 @@ function ProductDealerSection({
 
                     {isSelected ? (
                       <tr className="bg-gray-50/70">
-                        <td colSpan={8} className="p-4">
+                        <td colSpan={10} className="p-4">
                           <OrderDetailsTable
                             orders={orders}
                             loading={loadingOrders}
@@ -1149,7 +1195,7 @@ function ProductDealerSection({
               {!dealers.length ? (
                 <tr>
                   <td
-                    colSpan={8}
+                    colSpan={10}
                     className="px-4 py-8 text-center text-gray-500"
                   >
                     Keine Händler für dieses Produkt gefunden.
@@ -1195,7 +1241,8 @@ function OrderDetailsTable({
               <th className="px-4 py-3 text-right">Menge</th>
               <th className="px-4 py-3 text-right">Preis</th>
               <th className="px-4 py-3 text-right">Umsatz</th>
-              <th className="px-4 py-3 text-right">Invest</th>
+              <th className="px-4 py-3 text-right">Invest / Stück</th>
+              <th className="px-4 py-3 text-right">Invest Total</th>
               <th className="px-4 py-3 text-left">Distributor</th>
               <th className="px-4 py-3 text-left">Referenz</th>
               <th className="px-4 py-3 text-right">
@@ -1234,7 +1281,10 @@ function OrderDetailsTable({
                 </td>
 
                 <td className="px-4 py-3 text-right">
-                  {formatCurrency(order.total_invest)}
+                  {formatInvest(order.invest)}
+                </td>
+                <td className="px-4 py-3 text-right">
+                  {formatInvest(order.total_invest)}
                 </td>
 
                 <td className="px-4 py-3">
@@ -1256,7 +1306,7 @@ function OrderDetailsTable({
             {!orders.length ? (
               <tr>
                 <td
-                  colSpan={9}
+                  colSpan={10}
                   className="px-4 py-6 text-center text-gray-500"
                 >
                   Keine Bestelldetails gefunden.

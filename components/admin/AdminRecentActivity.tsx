@@ -20,6 +20,8 @@ type Row = {
   status: string | null;
   created_at: string;
   total_amount: number;
+  total_invest?: number | null;
+  invest_quantity?: number | null;
   dealer_id?: number | null;
   dealer_name?: string | null;
   product_names?: string | null;
@@ -399,6 +401,16 @@ function AdminRecentActivity({
         console.error("AdminRecentActivity header:", error);
         setRows([]);
       } else {
+        const investById = new Map<string, { total_invest: number; total_quantity: number }>();
+        if (typ === "bestellung" && data?.length) {
+          const { data: investments, error: investError } = await supabase.rpc(
+            "get_standard_order_invest_details",
+            { p_ids: data.map((r) => Number(r.submission_id)) }
+          );
+          if (cancelled) return;
+          if (investError) console.error("Bestellinvest laden:", investError);
+          else for (const item of investments ?? []) investById.set(String(item.submission_id), item);
+        }
         setRows(
           ((data ?? []) as any[]).map((r) => ({
             id: String(r.submission_id),
@@ -407,6 +419,8 @@ function AdminRecentActivity({
             status: r.status,
             created_at: r.created_at,
             total_amount: Number(r.total_amount ?? 0),
+            total_invest: investById.get(String(r.submission_id))?.total_invest ?? null,
+            invest_quantity: investById.get(String(r.submission_id))?.total_quantity ?? null,
             dealer_name: r.dealer_name ?? null,
             product_names: r.product_names ?? null,
           }))
@@ -528,6 +542,12 @@ function AdminRecentActivity({
                   <div className="font-semibold text-gray-900">
                     {formatCurrency(r.total_amount)}
                   </div>
+                  {r.typ === "bestellung" ? (
+                    <div className="mt-1 space-y-0.5 text-xs text-gray-600">
+                      <div>Ø Invest / Stück: {r.total_invest != null && Number(r.invest_quantity) > 0 ? formatCurrency(Number(r.total_invest) / Number(r.invest_quantity)) : "–"}</div>
+                      <div className="font-medium">Invest Total: {r.total_invest != null ? formatCurrency(Number(r.total_invest)) : "–"}</div>
+                    </div>
+                  ) : null}
                   <div className="mt-1 inline-flex items-center gap-1 text-xs text-blue-600">
                     Öffnen
                     <ExternalLink className="h-3 w-3" />
