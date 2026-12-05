@@ -3,6 +3,7 @@ export const runtime = "nodejs";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServer } from "@/utils/supabase/server";
 import * as XLSX from "xlsx";
+import { orderReportArgs } from "@/lib/report-filters";
 import { loadSofortrabattReport } from "@/lib/sofortrabatt-report";
 
 // -----------------------
@@ -205,6 +206,7 @@ function buildEmptyRow(
   }
 
   base.Kommentar_Item = "";
+  if (isBestellung) { base.PH2 = ""; base.PH3 = ""; }
 
   return base;
 }
@@ -235,7 +237,7 @@ function buildSubmissionSearchFilter(searchKey: string) {
 // -----------------------
 export async function POST(req: NextRequest) {
   try {
-    const { type, from, to, search } = await req.json();
+    const { type, from, to, search, ph2, ph3, category, gruppe } = await req.json();
     const supabase = await getSupabaseServer();
 
     const exportType =
@@ -292,6 +294,21 @@ export async function POST(req: NextRequest) {
     // ------------------------------------------
     // 1) Header-Filter (identisch zur UI)
     // ------------------------------------------
+    let submissionIds: number[] = [];
+    type OrderExportRow = { item_id: number; submission_id: number; order_date: string; product_name: string | null; ean: string | null; menge: number; preis: number; umsatz: number; invest: number; total_invest: number; sellin_mode: string; ph2: string | null; ph3: string | null; category: string | null; gruppe: string | null };
+    const matched = new Map<string, OrderExportRow>();
+    if (isBestellung) {
+      const clean = (value: unknown) => typeof value === "string" ? value.trim() : "";
+      if (typeof from !== "string" || typeof to !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) return NextResponse.json({error:"Ungültiger Zeitraum"},{status:400});
+      const args = orderReportArgs(from,to,searchKey,{ph2:clean(ph2),ph3:clean(ph3),category:clean(category),gruppe:clean(gruppe)});
+      for (let offset=0;;offset+=500) {
+        const {data,error} = await supabase.rpc("report_order_items_v2",args).order("item_id").range(offset,offset+499);
+        if (error) throw error;
+        for (const row of data ?? []) matched.set(String(row.item_id),row);
+        if ((data?.length ?? 0) < 500) break;
+      }
+      submissionIds = [...new Set([...matched.values()].map(row => row.submission_id))];
+    } else {
     let headerQuery = supabase
       .from("v_submission_history_header")
       .select(
@@ -345,7 +362,7 @@ export async function POST(req: NextRequest) {
     // ------------------------------------------
     // 2) Nur echte Submissions exportieren
     // ------------------------------------------
-    const submissionIds: number[] =
+    submissionIds =
       (headerRows ?? [])
         .filter(
           (r: any) =>
@@ -358,6 +375,8 @@ export async function POST(req: NextRequest) {
           (n): n is number =>
             Number.isFinite(n)
         );
+
+    }
 
     // ------------------------------------------
     // 3) Leerer Export
@@ -402,6 +421,9 @@ export async function POST(req: NextRequest) {
     // ------------------------------------------
     // 4) Detail-Daten laden
     // ------------------------------------------
+    const submissions: Submission[] = [];
+    const batchSize = 100;
+    for (let offset=0; offset<submissionIds.length; offset+=batchSize) {
     const { data, error } =
       await supabase
         .from("submissions")
@@ -473,7 +495,7 @@ export async function POST(req: NextRequest) {
         `)
         .in(
           "submission_id",
-          submissionIds
+          submissionIds.slice(offset,offset+batchSize)
         )
         .order(
           "created_at",
@@ -484,8 +506,8 @@ export async function POST(req: NextRequest) {
       throw error;
     }
 
-    const submissions =
-      (data ?? []) as Submission[];
+    submissions.push(...((data ?? []) as Submission[]));
+    }
 
     // ------------------------------------------
     // 5) Excel-Zeilen bauen
@@ -596,11 +618,7 @@ export async function POST(req: NextRequest) {
               return true;
             }
 
-            return (
-              (item.item_status ??
-                "active") !==
-              "cancelled"
-            );
+            return matched.has(String(item.item_id));
           }
         );
 
@@ -608,6 +626,7 @@ export async function POST(req: NextRequest) {
       // Submission ohne Positionen
       // ------------------------------------------
       if (items.length === 0) {
+        if (isBestellung) continue;
         const row:
           Record<string, any> = {
           ...header,
@@ -654,36 +673,37 @@ export async function POST(req: NextRequest) {
       // Eine Excel-Zeile pro Position
       // ------------------------------------------
       for (const item of items) {
+        const match = matched.get(String(item.item_id));
         const p =
           item.products ??
           emptyProduct;
 
         const qty =
           Number(
-            item.menge ?? 0
+            match?.menge ?? item.menge ?? 0
           );
 
         const price =
           Number(
-            item.preis ?? 0
+            match?.preis ?? item.preis ?? 0
           );
 
         const invest =
           Number(
-            item.invest ?? 0
+            match?.invest ?? item.invest ?? 0
           );
 
         const totalInvest =
-          qty * invest;
+          match?.total_invest ?? qty * invest;
 
         const productName =
-          item.product_name ??
+          match?.product_name ?? item.product_name ??
           item.sony_article ??
           p.product_name ??
           "";
 
         const ean =
-          item.ean ??
+          match?.ean ?? item.ean ??
           p.ean ??
           "";
 
@@ -694,7 +714,7 @@ export async function POST(req: NextRequest) {
         // get_sellin_order_details
         // --------------------------------------
         const sellinMode =
-          getSellinMode(item);
+          match?.sellin_mode ?? getSellinMode(item);
 
         const sellinModeLabel =
           getSellinModeLabel(
@@ -720,6 +740,7 @@ export async function POST(req: NextRequest) {
             sellinMode;
         }
 
+        if (match) row.Datum = match.order_date;
         row.Produkt =
           productName;
 
@@ -730,10 +751,10 @@ export async function POST(req: NextRequest) {
           p.brand ?? "";
 
         row.Gruppe =
-          p.gruppe ?? "";
+          match?.gruppe ?? p.gruppe ?? "";
 
         row.Kategorie =
-          p.category ?? "";
+          match?.category ?? p.category ?? "";
 
         row.Menge =
           qty;
@@ -752,7 +773,7 @@ export async function POST(req: NextRequest) {
           price;
 
         row.Zwischensumme =
-          +(
+          match?.umsatz ?? +(
             qty *
             price
           ).toFixed(2);
@@ -762,10 +783,10 @@ export async function POST(req: NextRequest) {
           "";
 
         row.Invest =
-          item.invest ?? "";
+          match?.invest ?? item.invest ?? "";
 
         row.Total_Invest =
-          +totalInvest.toFixed(2);
+          match?.total_invest ?? +totalInvest.toFixed(2);
 
         row.Marge_Neu =
           item.marge_neu ?? "";
@@ -782,10 +803,12 @@ export async function POST(req: NextRequest) {
         row.Kommentar_Item =
           item.comment ?? "";
 
+        if (match) { row.PH2 = match.ph2 ?? ""; row.PH3 = match.ph3 ?? ""; }
         rows.push(row);
       }
     }
 
+    if (isBestellung && rows.length !== matched.size) throw new Error("Bestellpositionen konnten nicht vollständig exportiert werden.");
     // ------------------------------------------
     // 6) Excel bauen
     // ------------------------------------------
@@ -870,6 +893,7 @@ export async function POST(req: NextRequest) {
         : []),
 
       { wch: 30 }, // Kommentar Item
+      ...(isBestellung ? [{ wch: 10 }, { wch: 10 }] : []),
     ];
 
     const wb =

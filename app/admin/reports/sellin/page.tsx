@@ -2,19 +2,21 @@
 
 import {
   Fragment,
+  useRef,
   useCallback,
   useEffect,
   useMemo,
   useState,
 } from "react";
 import Link from "next/link";
+import ReportProductFilters from "@/components/admin/ReportProductFilters";
+import { PERIODS, reportPeriod, AREA_LABELS, productTypeLabel } from "@/lib/report-filters";
 import {
   BarChart3,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
-  Filter,
   Loader2,
   PackageSearch,
   RefreshCcw,
@@ -27,6 +29,10 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 
 type SellinProductTotal = {
+  ph2: string | null;
+  ph3: string | null;
+  category: string | null;
+  gruppe: string | null;
   product_id: number | null;
   sony_article: string | null;
   product_name: string | null;
@@ -133,7 +139,33 @@ type AppliedFilters = {
   mode: string;
   dealerId: string;
   search: string;
+  ph2: string;
+  ph3: string;
+  category: string;
+  gruppe: string;
 };
+
+type ProductFilters = Pick<AppliedFilters, "ph2" | "ph3" | "category" | "gruppe">;
+type ProductFilterOption = { [K in keyof ProductFilters]: string | null };
+const EMPTY_PRODUCT_FILTERS: ProductFilters = { ph2: "", ph3: "", category: "", gruppe: "" };
+const FILTER_FIELDS = ["ph2", "ph3", "category", "gruppe"] as const;
+type AreaTotal = { ph2: string | null; total_quantity: number; total_revenue: number; total_invest: number };
+function rpcFilters(f: AppliedFilters) {
+  return { p_from: f.fromDate, p_to: f.toDate, p_mode: f.mode === "all" ? undefined : f.mode,
+    p_dealer_id: f.dealerId === "all" ? undefined : Number(f.dealerId), p_search: f.search.trim() || undefined,
+    p_ph2: f.ph2 || undefined, p_ph3: f.ph3 || undefined, p_category: f.category || undefined, p_gruppe: f.gruppe || undefined };
+}
+// PostgREST kann die Resultatmenge begrenzen. Alle Seiten abholen.
+async function readAll<T>(fetchPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>) {
+  const rows: T[] = [];
+  const pageSize = 500;
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await fetchPage(offset, offset + pageSize - 1);
+    if (error) throw error;
+    rows.push(...(data ?? []));
+    if ((data?.length ?? 0) < pageSize) return rows;
+  }
+}
 
 function formatCurrency(value: number | null | undefined) {
   return Number(value ?? 0).toLocaleString("de-CH", {
@@ -181,13 +213,7 @@ function getProductLabel(product: SellinProductTotal) {
 }
 
 function getProductKey(product: SellinProductTotal) {
-  return (
-    product.product_id?.toString() ||
-    product.ean ||
-    product.sony_article ||
-    product.product_name ||
-    "unknown-product"
-  );
+  return JSON.stringify([product.product_id, product.ean]);
 }
 
 function getModeLabel(mode: string | null | undefined) {
@@ -212,7 +238,9 @@ function StatCard({
   title,
   value,
   subtitle,
+  negative = false,
 }: {
+  negative?: boolean;
   title: string;
   value: string;
   subtitle?: string;
@@ -223,7 +251,7 @@ function StatCard({
         {title}
       </div>
 
-      <div className="mt-2 break-words text-xl font-semibold text-gray-900 2xl:text-2xl">
+      <div className={`mt-2 break-words text-xl font-semibold 2xl:text-2xl ${negative ? "text-red-600" : "text-gray-900"}`}>
         {value}
       </div>
 
@@ -263,18 +291,26 @@ function ModeBreakdown({
 export default function SellinReportsPage() {
   const supabase = useMemo(() => createClient(), []);
 
-  const today = new Date().toISOString().slice(0, 10);
-  const yearStart = `${new Date().getFullYear()}-01-01`;
+  const [initialPeriod] = useState(() => reportPeriod("current_month"));
+  const [period, setPeriod] = useState("current_month");
+  const [productFilters, setProductFilters] = useState<ProductFilters>(EMPTY_PRODUCT_FILTERS);
+  const [filterOptions, setFilterOptions] = useState<ProductFilterOption[]>([]);
+  const [filterError, setFilterError] = useState(false);
+  const [areas, setAreas] = useState<AreaTotal[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const requestId = useRef(0);
+  const detailRequest = useRef(0);
+  const orderRequest = useRef(0);
 
-  const [fromDate, setFromDate] = useState(yearStart);
-  const [toDate, setToDate] = useState(today);
+  const [fromDate, setFromDate] = useState(initialPeriod.fromDate);
+  const [toDate, setToDate] = useState(initialPeriod.toDate);
   const [modeFilter, setModeFilter] = useState("all");
   const [dealerFilter, setDealerFilter] = useState("all");
   const [search, setSearch] = useState("");
 
   const [appliedFilters, setAppliedFilters] = useState<AppliedFilters>({
-    fromDate: yearStart,
-    toDate: today,
+    ...initialPeriod,
+    ...EMPTY_PRODUCT_FILTERS,
     mode: "all",
     dealerId: "all",
     search: "",
@@ -282,7 +318,11 @@ export default function SellinReportsPage() {
 
   const [dealerOptions, setDealerOptions] = useState<DealerOption[]>([]);
 
+  const [view, setView] = useState<"products" | "dealers">("products");
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [dealerExport, setDealerExport] = useState<{ filters: AppliedFilters; version: number; rows: SellinDealerTotal[] } | null>(null);
   const [products, setProducts] = useState<SellinProductTotal[]>([]);
+  const [loadedFilters, setLoadedFilters] = useState<AppliedFilters | null>(null);
   const [dashboardTotals, setDashboardTotals] =
     useState<SellinDashboardTotals | null>(null);
   const [dealerTotals, setDealerTotals] = useState<SellinDealerTotal[]>([]);
@@ -316,6 +356,15 @@ export default function SellinReportsPage() {
   }, [supabase]);
 
   const loadProducts = useCallback(async () => {
+    const id = ++requestId.current;
+    setDealerExport(null);
+    setRefreshVersion(v => v + 1);
+    ++detailRequest.current;
+    ++orderRequest.current;
+    setLoadingDealers(false);
+    setLoadingOrders(false);
+    setLoadError(null);
+    setAreas([]);
     setLoadingProducts(true);
     setSelectedProduct(null);
     setSelectedDealer(null);
@@ -324,60 +373,58 @@ export default function SellinReportsPage() {
     setDashboardTotals(null);
 
     try {
-      const rpcParams = {
-        p_from: appliedFilters.fromDate,
-        p_to: appliedFilters.toDate,
-        p_mode:
-          appliedFilters.mode === "all"
-            ? null
-            : appliedFilters.mode,
-        p_dealer_id:
-          appliedFilters.dealerId === "all"
-            ? null
-            : Number(appliedFilters.dealerId),
-        p_search: appliedFilters.search.trim() || null,       
-      };
-
-      const [productsResult, totalsResult] = await Promise.all([
-        supabase.rpc("get_sellin_product_totals_invest", rpcParams),
-        supabase.rpc("get_sellin_dashboard_totals_invest", rpcParams),
+      const rpcParams = rpcFilters(appliedFilters);
+      const [productRows, totalsResult, areaResult] = await Promise.all([
+        readAll((from,to) => supabase.rpc("report_products_v2", rpcParams).order("total_quantity", { ascending: false }).order("product_id").order("ean").range(from,to)),
+        supabase.rpc("report_dashboard_v2", rpcParams),
+        supabase.rpc("report_areas_v2", rpcParams),
       ]);
-
-      if (productsResult.error) throw productsResult.error;
       if (totalsResult.error) throw totalsResult.error;
-
-      setProducts(
-        (productsResult.data ?? []) as SellinProductTotal[]
-      );
+      if (areaResult.error) throw areaResult.error;
+      if (id !== requestId.current) return;
+      setProducts(productRows as SellinProductTotal[]);
+      setLoadedFilters(appliedFilters);
+      setAreas((areaResult.data ?? []) as AreaTotal[]);
 
       setDashboardTotals(
         ((totalsResult.data ?? [])[0] ??
           null) as SellinDashboardTotals | null
       );
     } catch (error) {
+      if (id !== requestId.current) return;
+      setLoadError("Sell-in-Daten konnten nicht geladen werden.");
       console.error("Sell-in Produktdaten laden:", error);
       setProducts([]);
       setDashboardTotals(null);
     } finally {
-      setLoadingProducts(false);
+      if (id === requestId.current) setLoadingProducts(false);
     }
   }, [supabase, appliedFilters]);
 
   useEffect(() => {
     loadDealerOptions();
-  }, [loadDealerOptions]);
+    let cancelled = false;
+    readAll((from,to) => supabase.rpc("report_product_filters_v2").order("ph2").order("ph3").order("category").order("gruppe").range(from,to))
+      .then(data => { if (!cancelled) setFilterOptions(data as ProductFilterOption[]); })
+      .catch(error => { console.error("Produktfilter:", error); if (!cancelled) setFilterError(true); });
+    return () => { cancelled = true; };
+  }, [loadDealerOptions, supabase]);
 
   useEffect(() => {
     loadProducts();
   }, [loadProducts]);
 
   const openProduct = async (product: SellinProductTotal) => {
+    const id = ++detailRequest.current;
+    ++orderRequest.current;
+    setLoadingOrders(false);
     const clickedKey = getProductKey(product);
     const selectedKey = selectedProduct
       ? getProductKey(selectedProduct)
       : null;
 
     if (clickedKey === selectedKey) {
+      setLoadingDealers(false);
       setSelectedProduct(null);
       setSelectedDealer(null);
       setDealerTotals([]);
@@ -392,40 +439,27 @@ export default function SellinReportsPage() {
     setLoadingDealers(true);
 
     try {
-      const { data, error } = await supabase.rpc(
-        "get_sellin_product_dealer_totals_invest",
-        {
-          p_from: appliedFilters.fromDate,
-          p_to: appliedFilters.toDate,
-          p_product_id: product.product_id,
-          p_ean: product.product_id ? null : product.ean,
-          p_mode:
-            appliedFilters.mode === "all"
-              ? null
-              : appliedFilters.mode,
-          p_dealer_id:
-            appliedFilters.dealerId === "all"
-              ? null
-              : Number(appliedFilters.dealerId),
-          p_search: appliedFilters.search.trim() || null,
-        }
-      );
-
-      if (error) throw error;
-
-      setDealerTotals((data ?? []) as SellinDealerTotal[]);
+      const data = await readAll((from,to) => supabase.rpc("report_dealers_v2", {
+        ...rpcFilters(appliedFilters), p_product_id: product.product_id ?? undefined,
+        p_ean: product.ean ?? undefined,
+      }).order("total_quantity", { ascending: false }).order("dealer_id").range(from,to));
+      if (id === detailRequest.current) setDealerTotals(data as SellinDealerTotal[]);
     } catch (error) {
+      if (id !== detailRequest.current) return;
       console.error("Sell-in Händlerdaten laden:", error);
+      alert("Händlerdaten konnten nicht geladen werden.");
       setDealerTotals([]);
     } finally {
-      setLoadingDealers(false);
+      if (id === detailRequest.current) setLoadingDealers(false);
     }
   };
 
   const openDealer = async (dealer: SellinDealerTotal) => {
     if (!selectedProduct || !dealer.dealer_id) return;
 
+    const id = ++orderRequest.current;
     if (selectedDealer?.dealer_id === dealer.dealer_id) {
+      setLoadingOrders(false);
       setSelectedDealer(null);
       setOrderDetails([]);
       return;
@@ -436,32 +470,18 @@ export default function SellinReportsPage() {
     setLoadingOrders(true);
 
     try {
-      const { data, error } = await supabase.rpc(
-        "get_sellin_order_details",
-        {
-          p_from: appliedFilters.fromDate,
-          p_to: appliedFilters.toDate,
-          p_product_id: selectedProduct.product_id,
-          p_ean: selectedProduct.product_id
-            ? null
-            : selectedProduct.ean,
-          p_dealer_id: dealer.dealer_id,
-          p_mode:
-            appliedFilters.mode === "all"
-              ? null
-              : appliedFilters.mode,
-          p_search: appliedFilters.search.trim() || null,
-        }
-      );
-
-      if (error) throw error;
-
-      setOrderDetails((data ?? []) as SellinOrderDetail[]);
+      const data = await readAll((from,to) => supabase.rpc("report_order_items_v2", {
+        ...rpcFilters(appliedFilters), p_product_id: selectedProduct.product_id ?? undefined,
+        p_ean: selectedProduct.ean ?? undefined, p_dealer_id: dealer.dealer_id ?? undefined,
+      }).order("order_date", { ascending: false }).order("submission_id", { ascending: false }).order("item_id", { ascending: false }).range(from,to));
+      if (id === orderRequest.current) setOrderDetails(data as SellinOrderDetail[]);
     } catch (error) {
+      if (id !== orderRequest.current) return;
       console.error("Sell-in Bestelldetails laden:", error);
+      alert("Bestelldetails konnten nicht geladen werden.");
       setOrderDetails([]);
     } finally {
-      setLoadingOrders(false);
+      if (id === orderRequest.current) setLoadingOrders(false);
     }
   };
 
@@ -482,26 +502,46 @@ export default function SellinReportsPage() {
       mode: modeFilter,
       dealerId: dealerFilter,
       search: search.trim(),
+      ...productFilters,
     });
   };
 
   const resetFilters = () => {
-    setFromDate(yearStart);
-    setToDate(today);
+    const dates = reportPeriod("current_month");
+    setPeriod("current_month");
+    setFromDate(dates.fromDate);
+    setToDate(dates.toDate);
+    setProductFilters(EMPTY_PRODUCT_FILTERS);
     setModeFilter("all");
     setDealerFilter("all");
     setSearch("");
 
     setAppliedFilters({
-      fromDate: yearStart,
-      toDate: today,
+      ...dates,
+      ...EMPTY_PRODUCT_FILTERS,
       mode: "all",
       dealerId: "all",
       search: "",
     });
   };
 
-const exportProductsCsv = () => {
+  const selectPeriod = (value: string) => {
+    setPeriod(value);
+    if (value === "custom") return;
+    const dates = reportPeriod(value);
+    setFromDate(dates.fromDate);
+    setToDate(dates.toDate);
+    setAppliedFilters({ ...dates, mode: modeFilter, dealerId: dealerFilter, search: search.trim(), ...productFilters });
+  };
+  const pending = fromDate !== appliedFilters.fromDate || toDate !== appliedFilters.toDate || modeFilter !== appliedFilters.mode || dealerFilter !== appliedFilters.dealerId || search.trim() !== appliedFilters.search || FILTER_FIELDS.some(key => productFilters[key] !== appliedFilters[key]);
+  const validDates = Boolean(fromDate && toDate && fromDate <= toDate);
+  useEffect(() => {
+    if (!validDates || !pending) return;
+    const next = { fromDate, toDate, mode: modeFilter, dealerId: dealerFilter, search: search.trim(), ...productFilters };
+    const timer = window.setTimeout(() => setAppliedFilters(next), search.trim() !== appliedFilters.search ? 400 : 0);
+    return () => window.clearTimeout(timer);
+  }, [validDates, pending, fromDate, toDate, modeFilter, dealerFilter, search, productFilters, appliedFilters.search]);
+  const exportProductsCsv = () => {
   const selectedDealer =
     appliedFilters.dealerId === "all"
       ? null
@@ -525,6 +565,7 @@ const exportProductsCsv = () => {
     "Produkt",
     "Produktname",
     "EAN",
+    "PH2", "PH3", "Kategorie", "Serie",
     "Menge Total",
     "Standard",
     "Display",
@@ -552,6 +593,7 @@ const exportProductsCsv = () => {
     row.sony_article ?? "",
     row.product_name ?? "",
     row.ean ? `="${row.ean}"` : "",
+    row.ph2 ?? "", row.ph3 ?? "", row.category ?? "", row.gruppe ?? "",
     row.total_quantity ?? 0,
     row.standard_quantity ?? 0,
     row.display_quantity ?? 0,
@@ -596,6 +638,7 @@ const exportProductsCsv = () => {
     const header = [
       "Produkt",
       "EAN",
+      "PH2", "PH3", "Kategorie", "Serie",
       "Händler",
       "Login",
       "KAM",
@@ -617,6 +660,7 @@ const exportProductsCsv = () => {
     const rows = dealerTotals.map((row) => [
       getProductLabel(selectedProduct),
       selectedProduct.ean ? `="${selectedProduct.ean}"` : "",
+      selectedProduct.ph2 ?? "", selectedProduct.ph3 ?? "", selectedProduct.category ?? "", selectedProduct.gruppe ?? "",
       row.dealer_name ?? "",
       row.login_nr ?? "",
       row.kam ?? "",
@@ -684,11 +728,14 @@ const exportProductsCsv = () => {
 
           <Button
             type="button"
-            onClick={exportProductsCsv}
-            disabled={!products.length}
+            onClick={() => {
+              if (view === "products") exportProductsCsv();
+              else if (dealerExport && dealerExport.filters === appliedFilters && dealerExport.version === refreshVersion) exportDealerOverview(dealerExport.rows, appliedFilters);
+            }}
+            disabled={loadingProducts || pending || !validDates || loadedFilters !== appliedFilters || (view === "products" ? !products.length : !dealerExport?.rows.length || dealerExport.filters !== appliedFilters || dealerExport.version !== refreshVersion)}
           >
             <Download className="mr-2 h-4 w-4" />
-            {appliedFilters.dealerId === "all"
+            {view === "dealers" ? "Händler CSV" : appliedFilters.dealerId === "all"
               ? "Produkte CSV"
               : "Händler-Produkte CSV"}
           </Button>
@@ -696,6 +743,15 @@ const exportProductsCsv = () => {
       </div>
 
       <Card className="rounded-2xl border border-gray-200 p-4 shadow-sm">
+        <div className="mb-3 flex flex-wrap items-end gap-3">
+          <div className="min-w-[220px]">
+            <label className="mb-1 block text-xs font-medium text-gray-500">Zeitraum</label>
+            <select value={period} onChange={e => selectPeriod(e.target.value)} className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm">
+              {PERIODS.map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </div>
+          <span className="pb-2 text-xs text-gray-500">Aktiv: {formatDate(appliedFilters.fromDate)} – {formatDate(appliedFilters.toDate)}{pending ? (validDates ? " · Filter werden aktualisiert…" : " · Bitte gültigen Zeitraum auswählen") : ""}</span>
+        </div>
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
           <div className="lg:col-span-2">
             <label className="mb-1 block text-xs font-medium text-gray-500">
@@ -705,7 +761,7 @@ const exportProductsCsv = () => {
             <input
               type="date"
               value={fromDate}
-              onChange={(event) => setFromDate(event.target.value)}
+              onChange={(event) => { setFromDate(event.target.value); setPeriod("custom"); }}
               className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
             />
           </div>
@@ -718,7 +774,7 @@ const exportProductsCsv = () => {
             <input
               type="date"
               value={toDate}
-              onChange={(event) => setToDate(event.target.value)}
+              onChange={(event) => { setToDate(event.target.value); setPeriod("custom"); }}
               className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
             />
           </div>
@@ -783,20 +839,20 @@ const exportProductsCsv = () => {
           </div>
         </div>
 
+        <ReportProductFilters value={productFilters} options={filterOptions} error={filterError} onChange={setProductFilters}/>
         <div className="mt-4 flex flex-wrap justify-end gap-2">
           <Button type="button" variant="outline" onClick={resetFilters}>
             <RefreshCcw className="mr-2 h-4 w-4" />
             Zurücksetzen
           </Button>
 
-          <Button type="button" onClick={applyFilters}>
-            <Filter className="mr-2 h-4 w-4" />
-            Filter anwenden
-          </Button>
+
         </div>
       </Card>
 
-      {loadingProducts ? (
+      {loadError && !loadingProducts ? (
+        <Card className="p-4 text-sm text-red-700" role="alert">{loadError}</Card>
+      ) : loadingProducts || (loadedFilters !== appliedFilters && !loadError) ? (
         <Card className="rounded-2xl border border-gray-200 p-6">
           <div className="flex items-center gap-2 text-sm text-gray-500">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -825,11 +881,13 @@ const exportProductsCsv = () => {
 
             <StatCard
               title="Invest Total"
+              negative={Number(dashboardTotals?.total_invest) < 0}
               value={formatInvest(dashboardTotals?.total_invest)}
             />
 
             <StatCard
               title="Ø Invest / Stück"
+              negative={Number(dashboardTotals?.total_invest) < 0}
               value={formatInvest(
                 investPerUnit(
                   dashboardTotals?.total_invest,
@@ -873,6 +931,23 @@ const exportProductsCsv = () => {
           </div>
         </div>
 
+          <Card className="overflow-hidden rounded-2xl border border-gray-200">
+            <div className="border-b bg-gray-50 px-4 py-3 font-semibold text-gray-900">Produkttypen</div>
+            <div className="overflow-x-auto"><table className="min-w-full text-sm">
+              <thead className="bg-gray-50 text-xs text-gray-500"><tr><th className="px-4 py-2 text-left">Bereich</th><th className="px-4 py-2 text-right">Menge</th><th className="px-4 py-2 text-right">Umsatz</th><th className="px-4 py-2 text-right">Invest Total</th></tr></thead>
+              <tbody className="divide-y divide-gray-100">{areas.map(area => <tr key={area.ph2 ?? "unknown"}>
+                <td className="px-4 py-2">{area.ph2 ? AREA_LABELS[area.ph2] ?? productTypeLabel(area.ph2) : "Ohne Zuordnung"}</td>
+                <td className="px-4 py-2 text-right">{formatInteger(area.total_quantity)}</td>
+                <td className="px-4 py-2 text-right">{formatCurrency(area.total_revenue)}</td>
+                <td className="px-4 py-2 text-right"><span className={Number(area.total_invest) < 0 ? "text-red-600" : ""}>{formatInvest(area.total_invest)}</span></td>
+              </tr>)}</tbody>
+            </table></div>
+          </Card>
+          <div className="flex items-center gap-2" role="group" aria-label="Auswertungsansicht">
+            <Button type="button" variant={view === "products" ? "default" : "outline"} aria-pressed={view === "products"} onClick={() => setView("products")}><PackageSearch className="mr-2 h-4 w-4"/>Produkte</Button>
+            <Button type="button" variant={view === "dealers" ? "default" : "outline"} aria-pressed={view === "dealers"} onClick={() => { if (view !== "dealers") setDealerExport(null); setView("dealers"); }}><Store className="mr-2 h-4 w-4"/>Händler</Button>
+          </div>
+          {view === "dealers" ? <DealerOverview filters={appliedFilters} version={refreshVersion} pending={pending || !validDates} onLoaded={setDealerExport}/> : (
           <Card className="overflow-hidden rounded-2xl border border-gray-200">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-gray-50 px-4 py-3">
               <div className="flex items-center gap-2">
@@ -962,8 +1037,8 @@ const exportProductsCsv = () => {
                           <td className="px-4 py-3 text-right">
                             {formatCurrency(product.total_revenue)}
                           </td>
-                          <td className="px-4 py-3 text-right whitespace-nowrap">{formatInvest(investPerUnit(product.total_invest, product.total_quantity))}</td>
-                          <td className="px-4 py-3 text-right whitespace-nowrap font-medium">{formatInvest(product.total_invest)}</td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap"><span className={Number(investPerUnit(product.total_invest, product.total_quantity)) < 0 ? "text-red-600" : ""}>{formatInvest(investPerUnit(product.total_invest, product.total_quantity))}</span></td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap font-medium"><span className={Number(product.total_invest) < 0 ? "text-red-600" : ""}>{formatInvest(product.total_invest)}</span></td>
 
                           <td className="px-4 py-3 text-right">
                             {formatInteger(
@@ -1000,6 +1075,7 @@ const exportProductsCsv = () => {
                                 loadingOrders={loadingOrders}
                                 onDealerClick={openDealer}
                                 onExportDealers={exportDealersCsv}
+                                exportDisabled={pending || loadedFilters !== appliedFilters}
                               />                   
                             </td>
                           </tr>
@@ -1023,6 +1099,7 @@ const exportProductsCsv = () => {
               </table>
             </div>
           </Card>
+          )}
         </>
       )}
     </div>
@@ -1038,6 +1115,7 @@ function ProductDealerSection({
   loadingOrders,
   onDealerClick,
   onExportDealers,
+  exportDisabled,
 }: {
   product: SellinProductTotal;
   dealers: SellinDealerTotal[];
@@ -1047,6 +1125,7 @@ function ProductDealerSection({
   loadingOrders: boolean;
   onDealerClick: (dealer: SellinDealerTotal) => void;
   onExportDealers: () => void;
+  exportDisabled: boolean;
 }) {
   return (
     <div className="overflow-hidden rounded-xl border border-blue-100 bg-white shadow-sm">
@@ -1075,7 +1154,7 @@ function ProductDealerSection({
             event.stopPropagation();
             onExportDealers();
           }}
-          disabled={!dealers.length}
+          disabled={exportDisabled || loadingDealers || !dealers.length}
           className="bg-white"
         >
           <Download className="mr-2 h-4 w-4" />
@@ -1158,8 +1237,8 @@ function ProductDealerSection({
                       <td className="px-4 py-3 text-right">
                         {formatCurrency(dealer.total_revenue)}
                       </td>
-                          <td className="px-4 py-3 text-right whitespace-nowrap">{formatInvest(investPerUnit(dealer.total_invest, dealer.total_quantity))}</td>
-                          <td className="px-4 py-3 text-right whitespace-nowrap font-medium">{formatInvest(dealer.total_invest)}</td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap"><span className={Number(investPerUnit(dealer.total_invest, dealer.total_quantity)) < 0 ? "text-red-600" : ""}>{formatInvest(investPerUnit(dealer.total_invest, dealer.total_quantity))}</span></td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap font-medium"><span className={Number(dealer.total_invest) < 0 ? "text-red-600" : ""}>{formatInvest(dealer.total_invest)}</span></td>
 
                       <td className="px-4 py-3">
                         <ModeBreakdown
@@ -1281,10 +1360,10 @@ function OrderDetailsTable({
                 </td>
 
                 <td className="px-4 py-3 text-right">
-                  {formatInvest(order.invest)}
+                  <span className={Number(order.invest) < 0 ? "text-red-600" : ""}>{formatInvest(order.invest)}</span>
                 </td>
                 <td className="px-4 py-3 text-right">
-                  {formatInvest(order.total_invest)}
+                  <span className={Number(order.total_invest) < 0 ? "text-red-600" : ""}>{formatInvest(order.total_invest)}</span>
                 </td>
 
                 <td className="px-4 py-3">
@@ -1342,4 +1421,78 @@ function downloadCsv(
   anchor.click();
 
   setTimeout(() => URL.revokeObjectURL(anchor.href), 3000);
+}
+
+const DEALER_COLUMNS = [
+  ["dealer_name", "Händler"], ["city", "Ort"], ["kam", "KAM"],
+  ["order_count", "Bestellungen"], ["total_quantity", "Menge"],
+  ["total_revenue", "Umsatz"], ["invest_per_unit", "Invest / Stück"],
+  ["total_invest", "Invest Total"], ["standard_quantity", "Standard"],
+  ["display_quantity", "Display"], ["messe_quantity", "Messe"], ["last_order_date", "Letzte Bestellung"],
+] as const;
+type DealerSortKey = typeof DEALER_COLUMNS[number][0];
+function dealerSortValue(row: SellinDealerTotal, key: DealerSortKey) {
+  return key === "invest_per_unit" ? investPerUnit(row.total_invest, row.total_quantity) : row[key];
+}
+function exportDealerOverview(rows: SellinDealerTotal[], filters: AppliedFilters) {
+  downloadCsv(["Von", "Bis", "Händler ID", "Händler", "Login", "Ort", "KAM", "Bestellungen", "Positionen", "Menge", "Umsatz", "Invest pro Stück", "Invest Total", "Standard", "Display", "Messe", "Letzte Bestellung"], rows.map(r => [filters.fromDate, filters.toDate, r.dealer_id ?? "", r.dealer_name ?? "", r.login_nr ?? "", r.city ?? "", r.kam ?? "", r.order_count ?? 0, r.position_count ?? 0, r.total_quantity ?? 0, r.total_revenue ?? 0, investPerUnit(r.total_invest,r.total_quantity) ?? "", r.total_invest ?? "", r.standard_quantity ?? 0, r.display_quantity ?? 0, r.messe_quantity ?? 0, r.last_order_date ?? ""]), `sellin_haendler_${filters.fromDate}_${filters.toDate}.csv`);
+}
+function DealerOverview({filters, version, pending, onLoaded}: {
+  filters: AppliedFilters; version: number; pending: boolean;
+  onLoaded: (value: {filters: AppliedFilters; version: number; rows: SellinDealerTotal[]} | null) => void;
+}) {
+  const supabase = useMemo(() => createClient(), []);
+  const [result, setResult] = useState<{filters: AppliedFilters; version: number; rows: SellinDealerTotal[]} | null>(null);
+  const [error, setError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [sort, setSort] = useState<{key: DealerSortKey; asc: boolean}>({key:"total_revenue", asc:false});
+  const [selected, setSelected] = useState<SellinDealerTotal | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setResult(null); setError(false); setSelected(null); onLoaded(null);
+    readAll((from,to) => supabase.rpc("report_dealers_v2", rpcFilters(filters)).order("total_revenue", {ascending:false}).order("dealer_id").range(from,to))
+      .then(data => { if (!cancelled) setResult({filters,version,rows:data as SellinDealerTotal[]}); })
+      .catch(e => { if (!cancelled) { console.error("Händlerübersicht:",e); setError(true); } });
+    return () => { cancelled = true; };
+  }, [supabase,filters,version,retry,onLoaded]);
+  const ready = result?.filters === filters && result.version === version;
+  const rows = useMemo(() => (ready && result ? [...result.rows] : []).sort((a,b) => {
+    const av = dealerSortValue(a,sort.key), bv = dealerSortValue(b,sort.key);
+    if (av == null) return bv == null ? 0 : 1;
+    if (bv == null) return -1;
+    const cmp = typeof av === "number" && typeof bv === "number" ? av-bv : String(av).localeCompare(String(bv),"de-CH",{numeric:true});
+    return (sort.asc ? cmp : -cmp) || (a.dealer_id ?? 0)-(b.dealer_id ?? 0);
+  }), [ready,result,sort]);
+  useEffect(() => { if (ready) onLoaded({filters,version,rows}); }, [ready,filters,version,rows,onLoaded]);
+  return <Card className="overflow-hidden rounded-2xl border border-gray-200">
+    <div className="flex items-center justify-between gap-2 border-b bg-gray-50 px-4 py-3"><div className="flex items-center gap-2"><Store className="h-5 w-5 text-blue-600"/><h2 className="font-semibold">Händler total ({rows.length})</h2></div><span className="text-xs text-gray-500">{formatDate(filters.fromDate)} bis {formatDate(filters.toDate)}</span></div>
+    {error ? <div className="p-4 text-sm text-red-700" role="alert">Händlerdaten konnten nicht geladen werden. <Button variant="outline" size="sm" onClick={()=>setRetry(v=>v+1)}>Erneut versuchen</Button></div> : !ready ? <div className="flex gap-2 p-5 text-sm text-gray-500"><Loader2 className="h-4 w-4 animate-spin"/>Händler werden geladen…</div> : <div className="overflow-x-auto"><table className="min-w-full text-sm"><thead className="bg-gray-50 text-xs text-gray-500"><tr><th className="w-10"/>{DEALER_COLUMNS.map(([key,label],i)=><th key={key} scope="col" aria-sort={sort.key===key?(sort.asc?"ascending":"descending"):"none"} className={`whitespace-nowrap px-3 py-3 ${i<3||key==="last_order_date"?"text-left":"text-right"}`}><button type="button" onClick={()=>setSort(old=>({key,asc:old.key===key?!old.asc:i<3}))}>{label}{sort.key===key?(sort.asc?" ↑":" ↓"):""}</button></th>)}</tr></thead><tbody className="divide-y divide-gray-100">
+    {rows.map(r=>{ const expanded=selected===r; return <Fragment key={r.dealer_id ?? "unknown"}><tr className={expanded?"bg-blue-50":"hover:bg-blue-50"}>
+    <td className="px-3 py-3"><button type="button" disabled={pending||r.dealer_id==null} aria-label={`Produkte: ${r.dealer_name??"Händler"}`} aria-expanded={expanded} onClick={()=>setSelected(expanded?null:r)}>{expanded?<ChevronDown className="h-4 w-4"/>:<ChevronRight className="h-4 w-4"/>}</button></td>
+    {DEALER_COLUMNS.map(([key],i)=>{const v=dealerSortValue(r,key);const money=key==="total_revenue"||key==="total_invest"||key==="invest_per_unit"; return <td key={key} className={`whitespace-nowrap px-3 py-3 ${i<3||key==="last_order_date"?"text-left":"text-right"} ${key==="dealer_name"?"font-medium":""} ${money&&Number(v)<0?"text-red-600":""}`}>{key==="dealer_name"?<button type="button" disabled={pending||r.dealer_id==null} onClick={()=>setSelected(expanded?null:r)} className="text-left hover:underline">{r.dealer_name??"Ohne Händlerzuordnung"}</button>:money?formatInvest(typeof v==="number"?v:null):key==="last_order_date"?formatDate(r.last_order_date):typeof v==="number"?formatInteger(v):v??"–"}</td>})}</tr>
+    {expanded&&r.dealer_id!=null?<tr><td colSpan={DEALER_COLUMNS.length+1} className="bg-blue-50/40 p-4"><DealerProducts key={r.dealer_id} dealerId={r.dealer_id} filters={filters} pending={pending}/></td></tr>:null}</Fragment>})}
+    {!rows.length&&<tr><td colSpan={DEALER_COLUMNS.length+1} className="p-8 text-center text-gray-500">Keine Händler für die gewählten Filter gefunden.</td></tr>}
+    </tbody></table></div>}
+  </Card>;
+}
+function DealerProducts({dealerId, filters, pending}: {dealerId:number; filters:AppliedFilters; pending:boolean}) {
+  const supabase=useMemo(()=>createClient(),[]);
+  const [rows,setRows]=useState<SellinProductTotal[]|null>(null);
+  const [error,setError]=useState(false);
+  const [selected,setSelected]=useState<SellinProductTotal|null>(null);
+  useEffect(()=>{let cancelled=false;setRows(null);setError(false);setSelected(null);
+    readAll((from,to)=>supabase.rpc("report_products_v2",{...rpcFilters(filters),p_dealer_id:dealerId}).order("total_revenue",{ascending:false}).order("product_id").order("ean").range(from,to)).then(data=>{if(!cancelled)setRows(data as SellinProductTotal[])}).catch(e=>{if(!cancelled){console.error(e);setError(true)}});
+    return()=>{cancelled=true};},[supabase,filters,dealerId]);
+  if(error)return <div role="alert" className="p-3 text-red-600">Produkte konnten nicht geladen werden. Bitte Händler erneut öffnen.</div>;
+  if(!rows)return <div className="p-3 text-sm text-gray-500">Produkte werden geladen…</div>;
+  return <div className="overflow-x-auto rounded-xl border bg-white"><div className="border-b bg-blue-50 p-3 font-semibold">Produkte des Händlers ({rows.length})</div><table className="min-w-full text-sm"><thead className="bg-gray-50 text-xs text-gray-500"><tr>{["Produkt","EAN","Menge","Umsatz","Invest / Stück","Invest Total","Bestellungen","Konditionsmix"].map((x,i)=><th key={x} className={`px-3 py-2 ${i<2?"text-left":"text-right"}`}>{x}</th>)}</tr></thead><tbody className="divide-y">{rows.map(p=><Fragment key={getProductKey(p)}><tr className="hover:bg-blue-50"><td className="px-3 py-3"><button type="button" disabled={pending||(p.product_id==null&&!p.ean)} aria-expanded={selected===p} onClick={()=>setSelected(selected===p?null:p)} className="flex items-center gap-1 text-left font-medium">{selected===p?<ChevronDown className="h-4 w-4"/>:<ChevronRight className="h-4 w-4"/>}{getProductLabel(p)}</button></td><td className="px-3 py-3">{p.ean??"–"}</td><td className="px-3 py-3 text-right">{formatInteger(p.total_quantity)}</td><td className="px-3 py-3 text-right">{formatCurrency(p.total_revenue)}</td><td className={`px-3 py-3 text-right ${Number(p.total_invest)<0?"text-red-600":""}`}>{formatInvest(investPerUnit(p.total_invest,p.total_quantity))}</td><td className={`px-3 py-3 text-right ${Number(p.total_invest)<0?"text-red-600":""}`}>{formatInvest(p.total_invest)}</td><td className="px-3 py-3 text-right">{formatInteger(p.order_count)}</td><td className="px-3 py-3"><ModeBreakdown standard={p.standard_quantity} display={p.display_quantity} messe={p.messe_quantity}/></td></tr>{selected===p&&<tr><td colSpan={8} className="bg-gray-50 p-3"><DealerProductOrders key={getProductKey(p)} dealerId={dealerId} product={p} filters={filters}/></td></tr>}</Fragment>)}{!rows.length&&<tr><td colSpan={8} className="p-4 text-center">Keine Produkte gefunden.</td></tr>}</tbody></table></div>;
+}
+function DealerProductOrders({dealerId,product,filters}:{dealerId:number;product:SellinProductTotal;filters:AppliedFilters}) {
+  const supabase=useMemo(()=>createClient(),[]);
+  const [rows,setRows]=useState<SellinOrderDetail[]|null>(null);
+  const [error,setError]=useState(false);
+  useEffect(()=>{let cancelled=false;setRows(null);setError(false);
+    readAll((from,to)=>supabase.rpc("report_order_items_v2",{...rpcFilters(filters),p_dealer_id:dealerId,p_product_id:product.product_id??undefined,p_ean:product.ean??undefined}).order("order_date",{ascending:false}).order("submission_id",{ascending:false}).order("item_id",{ascending:false}).range(from,to)).then(data=>{if(!cancelled)setRows(data as SellinOrderDetail[])}).catch(e=>{if(!cancelled){console.error(e);setError(true)}});
+    return()=>{cancelled=true};},[supabase,filters,dealerId,product]);
+  return error?<div role="alert" className="p-3 text-red-600">Bestellungen konnten nicht geladen werden. Bitte Produkt erneut öffnen.</div>:<OrderDetailsTable orders={rows??[]} loading={rows===null}/>;
 }

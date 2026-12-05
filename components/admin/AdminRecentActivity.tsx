@@ -2,6 +2,7 @@
 
 import { memo, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { orderReportArgs, EMPTY_PRODUCT_FILTERS, type ProductFilters } from "@/lib/report-filters";
 import { loadSofortrabattReport } from "@/lib/sofortrabatt-report";
 import type { ReactNode } from "react";
 import { getSupabaseBrowser } from "@/lib/supabaseClient";
@@ -238,12 +239,14 @@ function AdminRecentActivity({
   toDate,
   search,
   client,
+  productFilters = EMPTY_PRODUCT_FILTERS,
 }: {
   client?: ReturnType<typeof getSupabaseBrowser>;
   typ?: string;
   fromDate?: string;
   toDate?: string;
   search?: string;
+  productFilters?: ProductFilters;
 }) {
   const supabase = useMemo(() => client ?? getSupabaseBrowser(), [client]);
 
@@ -255,6 +258,7 @@ function AdminRecentActivity({
 
   const searchKey = useMemo(() => (search ?? "").trim(), [search]);
 
+  const {ph2,ph3,category,gruppe} = productFilters;
   useEffect(() => {
     let cancelled = false;
     setPage(1);
@@ -370,6 +374,15 @@ function AdminRecentActivity({
         return;
       }
 
+      if (typ === "bestellung") {
+        try {
+          const {data,error} = await supabase.rpc("report_orders_v2", orderReportArgs(fromDate || "1900-01-01",toDate || "9999-12-31",searchKey,{ph2,ph3,category,gruppe})).order("order_date",{ascending:false}).order("submission_id",{ascending:false}).limit(50);
+          if (error) throw error;
+          if (!cancelled) setRows((data ?? []).map(r => ({id:String(r.submission_id),display_id:r.display_id,typ:"bestellung",status:"approved",created_at:r.order_date,total_amount:Number(r.total_amount??0),total_invest:Number(r.total_invest??0),invest_quantity:Number(r.total_quantity??0),dealer_name:r.dealer_name,product_names:r.product_names})));
+        } catch (error) { if (!cancelled) {console.error(error);setRows([]);setLoadError("Bestellungen konnten nicht geladen werden.");} }
+        finally { if (!cancelled) setLoading(false); }
+        return;
+      }
       let query = supabase
         .from("v_submission_history_header")
         .select(
@@ -377,9 +390,6 @@ function AdminRecentActivity({
         );
 
       if (typ) query = query.eq("typ", typ);
-      if (typ === "bestellung") {
-        query = query.eq("status", "approved");
-      }
       if (fromDate) query = query.gte("created_at", `${fromDate}T00:00:00`);
       if (toDate) query = query.lte("created_at", `${toDate}T23:59:59`);
 
@@ -401,16 +411,6 @@ function AdminRecentActivity({
         console.error("AdminRecentActivity header:", error);
         setRows([]);
       } else {
-        const investById = new Map<string, { total_invest: number; total_quantity: number }>();
-        if (typ === "bestellung" && data?.length) {
-          const { data: investments, error: investError } = await supabase.rpc(
-            "get_standard_order_invest_details",
-            { p_ids: data.map((r) => Number(r.submission_id)) }
-          );
-          if (cancelled) return;
-          if (investError) console.error("Bestellinvest laden:", investError);
-          else for (const item of investments ?? []) investById.set(String(item.submission_id), item);
-        }
         setRows(
           ((data ?? []) as any[]).map((r) => ({
             id: String(r.submission_id),
@@ -419,8 +419,6 @@ function AdminRecentActivity({
             status: r.status,
             created_at: r.created_at,
             total_amount: Number(r.total_amount ?? 0),
-            total_invest: investById.get(String(r.submission_id))?.total_invest ?? null,
-            invest_quantity: investById.get(String(r.submission_id))?.total_quantity ?? null,
             dealer_name: r.dealer_name ?? null,
             product_names: r.product_names ?? null,
           }))
@@ -435,7 +433,7 @@ function AdminRecentActivity({
     return () => {
       cancelled = true;
     };
-  }, [typ, fromDate, toDate, searchKey, supabase]);
+  }, [typ, fromDate, toDate, searchKey, supabase, ph2, ph3, category, gruppe]);
 
   const isSofortrabatt = typ === "sofortrabatt";
   const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
@@ -521,7 +519,7 @@ function AdminRecentActivity({
                     </div>
 
                     <div className="mt-1 text-xs text-gray-500">
-                      {formatDateTime(r.created_at)}
+                      {r.typ === "bestellung" && /^\d{4}-\d{2}-\d{2}$/.test(r.created_at) ? r.created_at.split("-").reverse().join(".") : formatDateTime(r.created_at)}
                     </div>
 
                     {r.dealer_name ? (
@@ -545,7 +543,7 @@ function AdminRecentActivity({
                   {r.typ === "bestellung" ? (
                     <div className="mt-1 space-y-0.5 text-xs text-gray-600">
                       <div>Ø Invest / Stück: {r.total_invest != null && Number(r.invest_quantity) > 0 ? formatCurrency(Number(r.total_invest) / Number(r.invest_quantity)) : "–"}</div>
-                      <div className="font-medium">Invest Total: {r.total_invest != null ? formatCurrency(Number(r.total_invest)) : "–"}</div>
+                      <div className={`font-medium ${(r.total_invest ?? 0) < 0 ? "text-red-600" : ""}`}>Invest Total: {r.total_invest != null ? formatCurrency(Number(r.total_invest)) : "–"}</div>
                     </div>
                   ) : null}
                   <div className="mt-1 inline-flex items-center gap-1 text-xs text-blue-600">

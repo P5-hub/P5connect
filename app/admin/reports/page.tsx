@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import ReportProductFilters from "@/components/admin/ReportProductFilters";
 import { getSupabaseBrowser } from "@/lib/supabaseClient";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Download,
   RefreshCcw,
@@ -12,32 +13,27 @@ import {
   Target,
   PackageSearch,
   FileSpreadsheet,
-  Filter,
   ShoppingCart,
   TrendingUp,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+
+import { PERIODS, reportPeriod, EMPTY_PRODUCT_FILTERS, AREA_LABELS, productTypeLabel, selectedProductTypes, type ProductFilters } from "@/lib/report-filters";
 
 import AdminReportKPIs from "@/components/admin/AdminReportKPIs";
 import AdminRecentActivity from "@/components/admin/AdminRecentActivity";
 
 type ReportType = "bestellung" | "verkauf" | "projekt" | "support" | "sofortrabatt";
 
-type AppliedFilters = {
+type AppliedFilters = ProductFilters & {
   search: string;
   type: ReportType;
   from: string;
   to: string;
 };
 
-function getDefaultFromDate() {
-  return `${new Date().getFullYear()}-01-01`;
-}
-
-function getToday() {
-  return new Date().toISOString().slice(0, 10);
-}
-
+const FIELDS = ["ph2", "ph3", "category", "gruppe"] as const;
+type FilterOption = { [K in keyof ProductFilters]: string | null };
 function getTypeLabel(type: ReportType) {
   if (type === "bestellung") return "Bestellungen";
   if (type === "verkauf") return "Verkäufe";
@@ -51,8 +47,29 @@ export default function ReportsPage() {
   const { t } = useI18n();
   const supabase = useMemo(() => getSupabaseBrowser(), []);
 
-  const defaultFromDate = useMemo(() => getDefaultFromDate(), []);
-  const today = useMemo(() => getToday(), []);
+  const [initial] = useState(() => reportPeriod("current_month"));
+  const defaultFromDate = initial.fromDate;
+  const today = initial.toDate;
+  const [period, setPeriod] = useState("current_month");
+  const [productFilters, setProductFilters] = useState(EMPTY_PRODUCT_FILTERS);
+  const [options, setOptions] = useState<FilterOption[]>([]);
+  const [optionsError, setOptionsError] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      try {
+        const rows: FilterOption[] = [];
+        for (let offset = 0; ; offset += 500) {
+          const {data,error} = await supabase.rpc("report_product_filters_v2").order("ph2").order("ph3").order("category").order("gruppe").range(offset, offset + 499);
+          if (error) throw error;
+          rows.push(...(data ?? []));
+          if ((data?.length ?? 0) < 500) break;
+        }
+        if (!cancelled) setOptions(rows);
+      } catch (error) { console.error(error); if (!cancelled) setOptionsError(true); }
+    }
+    void load(); return () => { cancelled = true; };
+  }, [supabase]);
 
   const [searchTerm, setSearchTerm] = useState("");
   const [exportType, setExportType] = useState<ReportType>("bestellung");
@@ -60,6 +77,7 @@ export default function ReportsPage() {
   const [toDate, setToDate] = useState(today);
 
   const [appliedFilters, setAppliedFilters] = useState<AppliedFilters>({
+    ...EMPTY_PRODUCT_FILTERS,
     search: "",
     type: "bestellung",
     from: defaultFromDate,
@@ -73,7 +91,17 @@ export default function ReportsPage() {
     searchTerm.trim() !== appliedFilters.search ||
     exportType !== appliedFilters.type ||
     fromDate !== appliedFilters.from ||
-    toDate !== appliedFilters.to;
+    toDate !== appliedFilters.to ||
+    (exportType === "bestellung" && FIELDS.some(key => productFilters[key] !== appliedFilters[key]));
+
+  // Apply valid filter changes automatically; debounce search input only.
+  const validDates = Boolean(fromDate && toDate && fromDate <= toDate);
+  useEffect(() => {
+    if (!validDates || !hasPendingFilterChanges) return;
+    const next = { ...(exportType === "bestellung" ? productFilters : EMPTY_PRODUCT_FILTERS), search: searchTerm.trim(), type: exportType, from: fromDate, to: toDate };
+    const timer = window.setTimeout(() => setAppliedFilters(next), searchTerm.trim() !== appliedFilters.search ? 400 : 0);
+    return () => window.clearTimeout(timer);
+  }, [validDates, hasPendingFilterChanges, exportType, productFilters, searchTerm, fromDate, toDate, appliedFilters.search]);
 
   const applyFilters = () => {
     if (!fromDate || !toDate) {
@@ -87,6 +115,7 @@ export default function ReportsPage() {
     }
 
     setAppliedFilters({
+      ...(exportType === "bestellung" ? productFilters : EMPTY_PRODUCT_FILTERS),
       search: searchTerm.trim(),
       type: exportType,
       from: fromDate,
@@ -95,19 +124,30 @@ export default function ReportsPage() {
   };
 
   const resetFilters = () => {
-    setFromDate(defaultFromDate);
-    setToDate(today);
+    const dates = reportPeriod("current_month");
+    setPeriod("current_month");
+    setProductFilters(EMPTY_PRODUCT_FILTERS);
+    setFromDate(dates.fromDate);
+    setToDate(dates.toDate);
     setSearchTerm("");
     setExportType("bestellung");
 
     setAppliedFilters({
+      ...EMPTY_PRODUCT_FILTERS,
       search: "",
       type: "bestellung",
-      from: defaultFromDate,
-      to: today,
+      from: dates.fromDate,
+      to: dates.toDate,
     });
   };
 
+  const selectPeriod = (value: string) => {
+    setPeriod(value);
+    if (value === "custom") return;
+    const dates = reportPeriod(value);
+    setFromDate(dates.fromDate); setToDate(dates.toDate);
+    setAppliedFilters({ ...(exportType === "bestellung" ? productFilters : EMPTY_PRODUCT_FILTERS), type: exportType, search: searchTerm.trim(), from: dates.fromDate, to: dates.toDate });
+  };
   const handleExport = async () => {
     try {
       setLoading(true);
@@ -120,6 +160,7 @@ export default function ReportsPage() {
           from: appliedFilters.from || null,
           to: appliedFilters.to || null,
           search: appliedFilters.search || null,
+          ph2: appliedFilters.ph2, ph3: appliedFilters.ph3, category: appliedFilters.category, gruppe: appliedFilters.gruppe,
         }),
       });
 
@@ -190,7 +231,7 @@ export default function ReportsPage() {
           <button
             type="button"
             onClick={handleExport}
-            disabled={loading}
+            disabled={loading || hasPendingFilterChanges || !validDates}
             className="inline-flex items-center gap-2 rounded-md border border-green-200 bg-green-50 px-4 py-2 text-sm font-medium text-green-700 transition hover:bg-green-100 disabled:opacity-50"
           >
             {loading ? (
@@ -270,6 +311,12 @@ export default function ReportsPage() {
       </div>
 
       <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm">
+        <div className="mb-3 max-w-xs">
+          <label className="mb-1 block text-xs font-medium text-gray-500">Zeitraum</label>
+          <select value={period} onChange={e => selectPeriod(e.target.value)} className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm">
+            {PERIODS.map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </div>
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
           <div className="lg:col-span-2">
             <label className="mb-1 block text-xs font-medium text-gray-500">
@@ -297,7 +344,7 @@ export default function ReportsPage() {
             <input
               type="date"
               value={fromDate}
-              onChange={(event) => setFromDate(event.target.value)}
+              onChange={(event) => { setFromDate(event.target.value); setPeriod("custom"); }}
               className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm"
             />
           </div>
@@ -309,7 +356,7 @@ export default function ReportsPage() {
             <input
               type="date"
               value={toDate}
-              onChange={(event) => setToDate(event.target.value)}
+              onChange={(event) => { setToDate(event.target.value); setPeriod("custom"); }}
               className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm"
             />
           </div>
@@ -332,6 +379,7 @@ export default function ReportsPage() {
           </div>
         </div>
 
+        {exportType === "bestellung" && <ReportProductFilters value={productFilters} options={options} error={optionsError} onChange={setProductFilters}/>}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
             <span className="rounded-full border border-gray-200 bg-gray-50 px-3 py-1">
@@ -345,9 +393,10 @@ export default function ReportsPage() {
                 Suche: {appliedFilters.search}
               </span>
             ) : null}
+            {FIELDS.filter(key => appliedFilters[key]).map(key => <span key={key} className="rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-blue-700">{key === "ph2" ? AREA_LABELS[appliedFilters[key]] ?? appliedFilters[key] : key === "ph3" ? selectedProductTypes(appliedFilters[key]).map(productTypeLabel).join(", ") : appliedFilters[key]}</span>)}
             {hasPendingFilterChanges ? (
               <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-amber-700">
-                Filter geändert – noch nicht angewendet
+                {validDates ? "Filter werden aktualisiert…" : "Bitte gültigen Zeitraum auswählen"}
               </span>
             ) : null}
           </div>
@@ -362,14 +411,7 @@ export default function ReportsPage() {
               Reset
             </button>
 
-            <button
-              type="button"
-              onClick={applyFilters}
-              className="inline-flex items-center gap-2 rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800"
-            >
-              <Filter className="h-4 w-4" />
-              Filter anwenden
-            </button>
+
           </div>
         </div>
       </div>
@@ -382,6 +424,7 @@ export default function ReportsPage() {
             fromDate={appliedFilters.from}
             toDate={appliedFilters.to}
             search={appliedFilters.search}
+            productFilters={appliedFilters}
           />
         </div>
 
@@ -392,6 +435,7 @@ export default function ReportsPage() {
             fromDate={appliedFilters.from}
             toDate={appliedFilters.to}
             search={appliedFilters.search}
+            productFilters={appliedFilters}
           />
         </div>
       </div>
