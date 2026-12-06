@@ -2823,6 +2823,92 @@ export type Database = {
           },
         ]
       }
+      product_price_import_profiles: {
+        Row: {
+          active: boolean
+          brand: string
+          column_mapping: NonNullable<Json>
+          created_at: string
+          created_by: string | null
+          currency: string
+          description: string | null
+          distributor_id: string
+          header_row: number
+          id: string
+          import_options: NonNullable<Json>
+          name: string
+          pricing_rule: string
+          sheet_name: string | null
+          suisa_included: boolean | null
+          updated_at: string
+          vat_included: boolean | null
+          vrg_included: boolean | null
+        }
+        ComputedFields: never
+        Insert: {
+          active?: boolean
+          brand?: string
+          column_mapping?: NonNullable<Json>
+          created_at?: string
+          created_by?: string | null
+          currency?: string
+          description?: string | null
+          distributor_id: string
+          header_row?: number
+          id?: string
+          import_options?: NonNullable<Json>
+          name: string
+          pricing_rule?: string
+          sheet_name?: string | null
+          suisa_included?: boolean | null
+          updated_at?: string
+          vat_included?: boolean | null
+          vrg_included?: boolean | null
+        }
+        Update: {
+          active?: boolean
+          brand?: string
+          column_mapping?: NonNullable<Json>
+          created_at?: string
+          created_by?: string | null
+          currency?: string
+          description?: string | null
+          distributor_id?: string
+          header_row?: number
+          id?: string
+          import_options?: NonNullable<Json>
+          name?: string
+          pricing_rule?: string
+          sheet_name?: string | null
+          suisa_included?: boolean | null
+          updated_at?: string
+          vat_included?: boolean | null
+          vrg_included?: boolean | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "product_price_import_profiles_distributor_id_fkey"
+            columns: ["distributor_id"]
+            isOneToOne: false
+            referencedRelation: "bestellung_dashboard"
+            referencedColumns: ["distributor_id"]
+          },
+          {
+            foreignKeyName: "product_price_import_profiles_distributor_id_fkey"
+            columns: ["distributor_id"]
+            isOneToOne: false
+            referencedRelation: "bestellungen_view_flat"
+            referencedColumns: ["distributor_id"]
+          },
+          {
+            foreignKeyName: "product_price_import_profiles_distributor_id_fkey"
+            columns: ["distributor_id"]
+            isOneToOne: false
+            referencedRelation: "distributors"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       product_price_imports: {
         Row: {
           committed_at: string | null
