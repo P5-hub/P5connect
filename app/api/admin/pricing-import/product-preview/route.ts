@@ -1,3 +1,4 @@
+import { createHash, createHmac } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { createServerClient } from '@supabase/ssr';
@@ -13,7 +14,8 @@ export async function POST(req:NextRequest){
  if(!['admin','superadmin'].includes(user.app_metadata?.role))return fail('forbidden',403);
  const form=await req.formData(),file=form.get('file');
  if(!(file instanceof File)||!/\.xlsx$/i.test(file.name)||file.size>3_000_000)return fail('invalid_file');
- const wb=XLSX.read(Buffer.from(await file.arrayBuffer()),{type:'buffer',cellNF:true,cellFormula:false});
+ const bytes=Buffer.from(await file.arrayBuffer()); const fileHash=createHash('sha256').update(bytes).digest('hex');
+ const wb=XLSX.read(bytes,{type:'buffer',cellNF:true,cellFormula:false});
  const sheetName=text(form.get('sheet'))||wb.SheetNames[0];const sheet=wb.Sheets[sheetName];if(!sheet||!sheet['!ref'])return fail('invalid_file');
  const range=XLSX.utils.decode_range(sheet['!ref']);if(range.e.r>20000||range.e.c>200)return fail('invalid_file');
  const rowAt=(r:number)=>Array.from({length:range.e.c+1},(_,c)=>sheet[XLSX.utils.encode_cell({r,c})]?.v??null);
@@ -30,7 +32,10 @@ export async function POST(req:NextRequest){
  if(source.length>5000)return fail('invalid_file');
  const eans=[...new Set(source.map(r=>text(r.values.ean)).filter(e=>/^\d{8,14}$/.test(e)))];const products:Product[]=[];
  const admin=createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!,process.env.SUPABASE_SERVICE_ROLE_KEY!,{auth:{autoRefreshToken:false,persistSession:false}});
- for(let i=0;i<eans.length;i+=100){const {data,error}=await admin.from('products').select('product_id,product_name,active,dealer_invoice_price,'+fieldKeys.join(',')).in('ean',eans.slice(i,i+100));if(error)return fail('database_error',500);products.push(...(data??[]) as unknown as Product[]);}
- return NextResponse.json({...base,needsMapping:false,rows:compareRows(source,products,formula)});
+ for(let i=0;i<eans.length;i+=100){const {data,error}=await admin.from('products').select('product_id,product_name,active,updated_at,dealer_invoice_price,'+fieldKeys.join(',')).in('ean',eans.slice(i,i+100));if(error)return fail('database_error',500);products.push(...(data??[]) as unknown as Product[]);}
+ const rows=compareRows(source,products,formula);
+ const timestamps=Object.fromEntries(products.map(p=>[p.ean,p.updated_at]));
+ const snapshot=createHmac('sha256',process.env.SUPABASE_SERVICE_ROLE_KEY!).update(JSON.stringify({user:user.id,fileHash,sheetName,header,mapping,rows,timestamps:Object.entries(timestamps).sort(([a],[b])=>a.localeCompare(b))})).digest('hex');
+ return NextResponse.json({...base,needsMapping:false,rows,timestamps,snapshot});
  }catch(e){console.error('Product price preview:',e instanceof Error?e.name:'unknown');return fail('preview_error',500);}
 }
