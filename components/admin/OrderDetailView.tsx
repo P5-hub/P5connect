@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import OrderPriceStatus from "@/components/admin/OrderPriceStatus";
 import { createClient } from "@/utils/supabase/client";
 import { Card, CardHeader, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -24,7 +25,6 @@ import {
   calcPOI,
   calcInvestByRule,
 } from "@/lib/helpers/calcHelpers";
-import { useOptimisticSave } from "@/lib/hooks/useOptimisticSave";
 import { useI18n } from "@/lib/i18n/I18nProvider";
 
 /* Typen */
@@ -54,6 +54,16 @@ type ViewRow = {
   cancelled_by_email?: string | null;
 
   preis: number | null;
+  expected_unit_price?: number | null;
+  expected_price_source?: string | null;
+  expected_pricing_group_code?: string | null;
+  price_check_status?: string | null;
+  effective_price_check_status?: string | null;
+  price_checked_at?: string | null;
+  price_difference_per_unit?: number | null;
+  manual_price_approved_at?: string | null;
+  manual_price_approval_note?: string | null;
+  item_updated_at?: string | null;
   calc_price_on_invoice: number | null;
   invest: number | null;
 
@@ -139,7 +149,42 @@ function ItemRow({
 
   const isLocked = submissionStatus !== "pending";
   const isCancelled = row.item_status === "cancelled";
-  const { optimisticUpdate } = useOptimisticSave(supabase, refresh);
+  const [isEditing, setIsEditing] = useState(false);
+  const [pendingSaves, setPendingSaves] = useState(0);
+  const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [approvalOpen, setApprovalOpen] = useState(false);
+  const [approvalNote, setApprovalNote] = useState("");
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [approving, setApproving] = useState(false);
+  const approvalSnapshot = useRef<{ version: string; price: number | null; quantity: number | null } | null>(null);
+  const effectiveStatus = row.effective_price_check_status ?? row.price_check_status ?? "not_checked";
+  const canApprove = !isLocked && row.item_status === "active" && !pendingSaves && !saveError &&
+    !!row.item_updated_at && Number.isFinite(row.preis) && Number(row.preis) > 0 && Number(row.menge) > 0 &&
+    ["bestprice_review", "below_expected", "above_expected", "missing_reference", "not_checked"].includes(effectiveStatus);
+  const money = (value: number | null | undefined) => value == null ? "–" : Number(value).toLocaleString(locale, { style: "currency", currency: "CHF" });
+
+  const handleApprovePrice = async () => {
+    const snapshot = approvalSnapshot.current;
+    if (!canApprove || isEditing || !snapshot || approving) return;
+    setApproving(true);
+    setApprovalError(null);
+    try {
+      const { error } = await supabase.rpc("approve_order_item_price_checked", {
+        p_item_id: row.item_id,
+        p_expected_updated_at: snapshot.version,
+        p_approval_note: approvalNote.trim(),
+      });
+      if (error) throw error;
+      await refresh();
+      setApprovalOpen(false);
+    } catch (err: any) {
+      setApprovalError(err?.message || "Preisfreigabe fehlgeschlagen.");
+      await refresh();
+    } finally {
+      setApproving(false);
+    }
+  };
 
   const retail = parseNum(row.retail_price);
   const vrg = parseNum(row.vrg);
@@ -147,7 +192,6 @@ function ItemRow({
   const poiAlt = parseNum(row.price_on_invoice ?? ekAlt);
   const nettoUpe = calcNettoUPE(retail, vrg) ?? 0;
 
-  const [isEditing, setIsEditing] = useState(false);
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [cancelling, setCancelling] = useState(false);
@@ -288,14 +332,25 @@ function ItemRow({
 
       if (patch.distributor_id !== undefined) payload.distributor_id = patch.distributor_id;
 
-      optimisticUpdate(row.item_id, row as any, patch as any);
-
-      await supabase.from("submission_items").update(payload).eq("item_id", row.item_id);
-
-      await new Promise((r) => setTimeout(r, 200));
-      await refresh();
+      setPendingSaves((n) => n + 1);
+      const job = saveQueue.current.then(async () => {
+        try {
+          const { data, error } = await supabase.from("submission_items")
+            .update(payload).eq("item_id", row.item_id).select("item_id").single();
+          if (error || !data) throw error || new Error("Position nicht gespeichert.");
+          await refresh();
+          setSaveError(null);
+        } catch (err: any) {
+          setSaveError(err?.message || "Speichern fehlgeschlagen.");
+          await refresh();
+        } finally {
+          setPendingSaves((n) => n - 1);
+        }
+      });
+      saveQueue.current = job.catch(() => {});
+      await job;
     },
-    [row, supabase, refresh, optimisticUpdate]
+    [row.item_id, supabase, refresh]
   );
 
   const onStreetBruttoChange = (val: string) => {
@@ -615,7 +670,7 @@ function ItemRow({
             <Button
               size="sm"
               variant="outline"
-              disabled={isLocked || isCancelled}
+              disabled={isLocked || isCancelled || pendingSaves > 0 || approving || approvalOpen}
               className="h-7 px-2 text-[11px] rounded-full"
               onClick={() =>
                 !isLocked && !isCancelled && setIsEditing(true)
@@ -897,6 +952,39 @@ function ItemRow({
           </div>
         </div>
 
+        {!isCancelled && (
+          <div className="col-span-2 mt-2 rounded-lg border border-gray-200 bg-white p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-gray-700">Preisprüfung</span>
+              {pendingSaves > 0 || isEditing ? (
+                <span className="text-gray-500">{pendingSaves > 0 ? "Wird gespeichert …" : "Preisprüfung nach Bearbeitung"}</span>
+              ) : saveError ? (
+                <span className="text-red-600">Prüfstatus nicht bestätigt</span>
+              ) : <OrderPriceStatus status={effectiveStatus} />}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <div><div className="text-gray-500">Bestell-EK</div><div className="font-semibold">{money(row.preis)}</div></div>
+              <div><div className="text-gray-500">Referenz-EK</div><div className="font-semibold">{money(row.expected_unit_price)}</div></div>
+              <div><div className="text-gray-500">Abweichung / Stück</div><div className={`font-semibold ${row.price_difference_per_unit == null ? "text-gray-500" : row.price_difference_per_unit === 0 ? "text-emerald-700" : "text-orange-700"}`}>{row.price_difference_per_unit != null && row.price_difference_per_unit > 0 ? "+" : ""}{money(row.price_difference_per_unit)}</div></div>
+            </div>
+            <div className="flex flex-wrap gap-x-3 text-gray-500">
+              {row.expected_pricing_group_code && <span>Pricing Group: {row.expected_pricing_group_code}</span>}
+              {row.expected_price_source?.startsWith("recheck_") && <span>Nachträglich geprüft</span>}
+              {row.price_checked_at && <span>{new Date(row.price_checked_at).toLocaleString(locale)}</span>}
+            </div>
+            {effectiveStatus === "manual_approved" && row.manual_price_approved_at && (
+              <div className="text-blue-700">Freigegeben: {new Date(row.manual_price_approved_at).toLocaleString(locale)}{row.manual_price_approval_note && <p className="break-words">{row.manual_price_approval_note}</p>}</div>
+            )}
+            {canApprove && !isEditing && (
+              <div className="flex justify-end"><Button size="sm" variant="outline" className="h-7 text-xs" disabled={approving} onClick={() => {
+                if (!row.item_updated_at) return;
+                approvalSnapshot.current = { version: row.item_updated_at, price: row.preis, quantity: row.menge };
+                setApprovalNote(""); setApprovalError(null); setApprovalOpen(true);
+              }}>Preis manuell freigeben</Button></div>
+            )}
+            {saveError && <div role="alert" className="text-red-600">{saveError} <button type="button" className="underline" onClick={async () => { await refresh(); }}>Neu laden</button></div>}
+          </div>
+        )}
         <div className="col-span-2 mt-3 font-medium text-gray-700 mb-1">
           {t("adminOrderDetailView.sections.lowestMarketProvider")}
         </div>
@@ -941,7 +1029,6 @@ function ItemRow({
             disabled={!isEditing}
             value={distId || ""}
             onChange={(e) => onDistributorChange(e.target.value || null)}
-            onBlur={(e) => onDistributorChange(e.target.value || null)}
             className="h-8 text-xs border border-gray-300 rounded-md px-2 w-full bg-white"
           >
             <option value="">{t("adminOrderDetailView.fields.distributorPlaceholder")}</option>
@@ -954,6 +1041,24 @@ function ItemRow({
         </div>
       </div>
     </div>
+
+    <Dialog open={approvalOpen} onOpenChange={(open) => { if (!approving) setApprovalOpen(open); }}>
+      <DialogContent className="max-w-md">
+        <DialogHeader><DialogTitle>Preis manuell freigeben</DialogTitle></DialogHeader>
+        <div className="space-y-3 text-sm">
+          <p>{row.item_product_name || row.product_name}</p>
+          <p>Bestell-EK: <strong>{money(approvalSnapshot.current?.price)}</strong> · Menge: {approvalSnapshot.current?.quantity ?? "–"}</p>
+          <p className="text-gray-500">Die Preisabweichung wird akzeptiert. Die Bestellung wird dadurch nicht bestätigt.</p>
+          <label className="block text-xs" htmlFor={`approval-note-${row.item_id}`}>Bemerkung (optional)</label>
+          <textarea id={`approval-note-${row.item_id}`} className="w-full rounded-md border p-2 text-sm" rows={3} value={approvalNote} disabled={approving} onChange={(e) => setApprovalNote(e.target.value)} />
+          {approvalError && <p role="alert" className="text-red-600">{approvalError}</p>}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" disabled={approving} onClick={() => setApprovalOpen(false)}>Abbrechen</Button>
+            <Button disabled={approving || !canApprove || isEditing || approvalSnapshot.current?.version !== row.item_updated_at} onClick={handleApprovePrice}>{approving ? "Wird freigegeben …" : "Preis freigeben"}</Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
 
     {/* ---------------------------------------------------------
         POSITION STORNIEREN DIALOG
@@ -1151,6 +1256,7 @@ export default function OrderDetailView({
 
     if (viewError) {
       console.error("Fehler beim Laden der Bestellung:", viewError);
+      setRows((previous) => previous.map((item) => ({ ...item, item_updated_at: null, effective_price_check_status: "not_checked" })));
       return;
     }
 
@@ -1170,7 +1276,8 @@ export default function OrderDetailView({
         item_status,
         cancelled_at,
         cancellation_reason,
-        cancelled_by_email
+        cancelled_by_email,
+        updated_at
       `)
       .in("item_id", itemIds);
 
@@ -1187,7 +1294,8 @@ export default function OrderDetailView({
 
       return {
         ...row,
-        item_status: extra?.item_status ?? "active",
+        item_status: extra?.item_status ?? row.item_status,
+        item_updated_at: extra?.updated_at ?? null,
         cancelled_at: extra?.cancelled_at ?? null,
         cancellation_reason: extra?.cancellation_reason ?? null,
         cancelled_by_email: extra?.cancelled_by_email ?? null,

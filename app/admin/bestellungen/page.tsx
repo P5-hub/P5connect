@@ -8,11 +8,15 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Search, Clock, Check, X, RotateCcw, Tag } from "lucide-react";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+import OrderPriceStatus, {
+  getOrderPriceStatus,
+  isPriceAccepted,
+} from "@/components/admin/OrderPriceStatus";
 
 type DashboardRow = {
   submission_id: number;
   created_at: string;
-  status: "pending" | "approved" | "rejected" | null;
+  status: "pending" | "approved" | "rejected" | "cancelled" | null;
   origin_project_submission_id: number | null;
 
   dealer_name: string | null;
@@ -27,12 +31,13 @@ type DashboardRow = {
   pricing_mode?: string | null;
   is_display_item?: boolean | null;
   campaign_name_snapshot?: string | null;
+  effective_price_check_status: string | null;
 };
 
 type Row = {
   submission_id: number;
   created_at: string;
-  status: "pending" | "approved" | "rejected" | null;
+  status: "pending" | "approved" | "rejected" | "cancelled" | null;
   dealers: { name: string | null; email: string | null } | null;
   items_count: number;
   total_sum: number;
@@ -48,9 +53,11 @@ type Row = {
 
   campaign_name_snapshot: string | null;
   order_mode?: string | null;
+  price_statuses: (string | null)[];
 };
 
 type TypeFilter = "alle" | "messe" | "display" | "standard";
+type PriceFilter = "alle" | "ok" | "review";
 
 export default function AdminBestellungenListPage() {
   const { t } = useI18n();
@@ -72,18 +79,26 @@ export default function AdminBestellungenListPage() {
 
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState<
     "pending" | "approved" | "rejected" | "alle"
   >(initialStatusFilter);
 
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("alle");
+  const [priceFilter, setPriceFilter] = useState<PriceFilter>("alle");
   const [searchQuery, setSearchQuery] = useState(initialSearchParam);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
+    setLoadError(false);
     try {
-      const { data, error } = await supabase
+      const allData: DashboardRow[] = [];
+      const pageSize = 500;
+
+      // Alle Positionen laden, nicht nur das Standard-API-Limit.
+      for (let offset = 0; ;) {
+        const { data, error } = await supabase
         .from("bestellung_dashboard")
         .select(`
           submission_id,
@@ -99,15 +114,26 @@ export default function AdminBestellungenListPage() {
           order_mode,
           pricing_mode,
           is_display_item,
-          campaign_name_snapshot
+          campaign_name_snapshot,
+          effective_price_check_status
         `)
-        .order("created_at", { ascending: false });
+          .order("created_at", { ascending: false })
+          .order("submission_id", { ascending: false })
+          .order("item_id", { ascending: false })
+          .range(offset, offset + pageSize - 1);
 
-      if (error) throw error;
+        if (error) throw error;
+        const batch = (data ?? []) as DashboardRow[];
+        allData.push(...batch);
+        if (batch.length === 0) break;
+        // Auch bei einem tieferen API-Limit keine Positionen überspringen.
+        offset += batch.length;
+      }
 
       const map = new Map<number, Row>();
+      const seenItems = new Set<number>();
 
-      for (const r of (data ?? []) as DashboardRow[]) {
+      for (const r of allData) {
         if (!map.has(r.submission_id)) {
           map.set(r.submission_id, {
             submission_id: r.submission_id,
@@ -131,13 +157,27 @@ export default function AdminBestellungenListPage() {
 
             campaign_name_snapshot: r.campaign_name_snapshot ?? null,
             order_mode: r.order_mode ?? null,
+            price_statuses: [],
           });
         }
 
         const row = map.get(r.submission_id)!;
 
+        if (r.item_id !== null) {
+          if (seenItems.has(r.item_id)) continue;
+          seenItems.add(r.item_id);
+        }
+
         if (r.item_status === "cancelled") {
           continue;
+        }
+
+        if (r.item_id !== null) {
+          row.price_statuses.push(
+            r.item_status === "active"
+              ? r.effective_price_check_status
+              : null
+          );
         }
 
         const qty = r.menge ?? 1;
@@ -177,6 +217,7 @@ export default function AdminBestellungenListPage() {
     } catch (e) {
       console.error("❌ Laden fehlgeschlagen:", e);
       setRows([]);
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -216,10 +257,38 @@ export default function AdminBestellungenListPage() {
         { event: "*", schema: "public", table: "submission_items" },
         () => fetchData()
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "order_item_price_approvals" },
+        () => fetchData()
+      )
       .subscribe();
 
     return () => void supabase.removeChannel(ch);
   }, [supabase, fetchData]);
+
+  useEffect(() => {
+    const refreshOnFocus = () => void fetchData();
+    window.addEventListener("focus", refreshOnFocus);
+    return () => window.removeEventListener("focus", refreshOnFocus);
+  }, [fetchData]);
+
+  const openPriceStats = useMemo(() => {
+    const open = rows.filter((r) => !r.status || r.status === "pending");
+    const correct = open.filter(
+      (r) => getOrderPriceStatus(r.price_statuses) === "matched"
+    ).length;
+    const accepted = open.filter(
+      (r) => getOrderPriceStatus(r.price_statuses) === "manual_approved"
+    ).length;
+
+    return {
+      total: open.length,
+      correct,
+      accepted,
+      review: open.length - correct - accepted,
+    };
+  }, [rows]);
 
   const filtered = useMemo(() => {
     const s = (searchQuery || "").toLowerCase().trim();
@@ -241,6 +310,13 @@ export default function AdminBestellungenListPage() {
       result = result.filter((r) => r.has_standard_items);
     }
 
+    if (priceFilter !== "alle") {
+      result = result.filter((r) => {
+        const accepted = isPriceAccepted(getOrderPriceStatus(r.price_statuses));
+        return priceFilter === "ok" ? accepted : !accepted;
+      });
+    }
+
     if (!s) return result;
 
     return result.filter((r) => {
@@ -260,10 +336,29 @@ export default function AdminBestellungenListPage() {
 
       return hay.includes(s);
     });
-  }, [rows, statusFilter, typeFilter, searchQuery]);
+  }, [rows, statusFilter, typeFilter, priceFilter, searchQuery]);
 
   return (
     <div className="p-6 space-y-6">
+      {!loading && !loadError && (
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+          <span className="text-gray-600">
+            Offen: <strong>{openPriceStats.total}</strong>
+          </span>
+          <span className="text-emerald-700">
+            Preis korrekt: <strong>{openPriceStats.correct}</strong>
+          </span>
+          {openPriceStats.accepted > 0 && (
+            <span className="text-blue-700">
+              Manuell freigegeben: <strong>{openPriceStats.accepted}</strong>
+            </span>
+          )}
+          <span className="text-orange-700">
+            Preis prüfen: <strong>{openPriceStats.review}</strong>
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="relative">
           <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -368,11 +463,34 @@ export default function AdminBestellungenListPage() {
         >
           {t("adminBestellungen.onlyStandard")}
         </Button>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-gray-500">Preisprüfung</span>
+          {([
+            ["alle", "Alle Preise"],
+            ["ok", "Preise OK"],
+            ["review", "Prüfen"],
+          ] as const).map(([value, label]) => (
+            <Button
+              key={value}
+              size="sm"
+              variant={priceFilter === value ? "default" : "outline"}
+              onClick={() => setPriceFilter(value)}
+              className="rounded-full text-xs"
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
       </div>
 
       {loading ? (
         <p className="text-sm text-gray-500">
           {t("adminBestellungen.loading")}
+        </p>
+      ) : loadError ? (
+        <p role="alert" className="text-sm text-red-600">
+          Bestellungen konnten nicht vollständig geladen werden.
+          Bitte erneut laden.
         </p>
       ) : filtered.length === 0 ? (
         <p className="text-sm text-gray-500">
@@ -459,7 +577,14 @@ export default function AdminBestellungenListPage() {
                       ? `✅ ${t("adminBestellungen.statusApproved")}`
                       : r.status === "rejected"
                       ? `❌ ${t("adminBestellungen.statusRejected")}`
+                      : r.status === "cancelled"
+                      ? "Storniert"
                       : `⏳ ${t("adminBestellungen.statusPending")}`}
+                  </div>
+                  <div className="mt-2">
+                    <OrderPriceStatus
+                      status={getOrderPriceStatus(r.price_statuses)}
+                    />
                   </div>
                 </div>
               </div>
