@@ -56,3 +56,15 @@ export function compareRows(rows:SourceRow[],products:Product[],allowFormula:boo
  return {rowNumber:r.rowNumber,ean:e,name:p?.product_name||text(v.sony_article)||text(v.model),category:text(v.category??p?.category),status:errors.length?'error':!p?'new':p.active!==true?'inactive':changes.length?'changed':'same',changes,warnings:[...new Set(warnings)],errors:[...new Set(errors)],existingDealerPrice:old,calculatedDealerPrice:calc};
  });
 }
+
+// Shared client/server commit eligibility. Preview and export remain unrestricted.
+export const commitPriceFields = new Set<string>(['retail_price','wholesale_price','contract_discount_percent','extra_discount_percent','normal_purchase_price','support_on_invoice','price_on_invoice','tactical_support','vrg','suisa','min_order_quantity']);
+export type CommitDecision = 'keep'|'calculate';
+export const maxCommitItems = 200;
+export function commitChanges(row:Comparison, decision:CommitDecision) {
+ if(!['changed','same'].includes(row.status)||!/^\d{13}$/.test(row.ean)||row.errors.length||row.warnings.some(w=>!['manual_price','missing_old_price'].includes(w))||typeof row.calculatedDealerPrice!=='number'||row.calculatedDealerPrice<=0||row.changes.some(c=>c.field!=='dealer_invoice_price'&&(!commitPriceFields.has(c.field)||typeof c.next!=='number'||!Number.isFinite(c.next)||c.next<0))) return null;
+ if(decision==='keep'&&(typeof row.existingDealerPrice!=='number'||row.existingDealerPrice<=0))return null;
+ const changes=Object.fromEntries(row.changes.filter(c=>commitPriceFields.has(c.field)).map(c=>[c.field,c.next]));
+ if(!Object.keys(changes).length&&(decision==='keep'||row.existingDealerPrice===row.calculatedDealerPrice))return null;
+ return changes;
+}
