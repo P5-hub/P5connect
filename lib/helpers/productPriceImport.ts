@@ -81,3 +81,24 @@ export function newProductPayload(row:Comparison, decision:CommitDecision, brand
  if(['retail_price','wholesale_price','price_on_invoice','min_order_quantity'].some(f=>!(changes[f]>0)))return null;
  return {action:'insert' as const,new_product:master,changes};
 }
+
+// Existing products: selected fields only, derived from the server-replayed preview.
+export type ImportOptions={prices:boolean;master:boolean;names:boolean};
+const masterFields=new Set(['model','category','sds_pds','customer_article_number','description','origin','units_per_master_carton','units_per_palette']);
+export function existingProductPayload(row:Comparison,decision:CommitDecision,options:ImportOptions){
+ if(!['changed','same'].includes(row.status)||!/^\d{13}$/.test(row.ean)||row.errors.length||row.warnings.some(w=>!['manual_price','missing_old_price','missing_poi'].includes(w)&&!(w==='article_mismatch'&&options.master&&options.names)))return null;
+ const master_changes:Record<string,string|number>={};
+ if(options.master)for(const c of row.changes){
+  if(!masterFields.has(c.field)&&!(options.names&&c.field==='sony_article'))continue;
+  if(['units_per_master_carton','units_per_palette'].includes(c.field)){if(typeof c.next!=='number'||!Number.isInteger(c.next)||c.next<=0)continue;}
+  else if(typeof c.next!=='string'||!c.next.trim())continue;
+  master_changes[c.field]=c.next as string|number;
+ }
+ const priceRow={...row,changes:row.changes.filter(c=>commitPriceFields.has(c.field)||c.field==='dealer_invoice_price'),warnings:row.warnings.filter(w=>w!=='article_mismatch')};
+ const changes=options.prices?commitChanges(priceRow,decision):null;
+ // Do not silently ignore requested price changes that fail validation.
+ const priceRequested=options.prices&&(priceRow.changes.some(c=>commitPriceFields.has(c.field))||(decision==='calculate'&&row.calculatedDealerPrice!==null&&row.existingDealerPrice!==row.calculatedDealerPrice));
+ if(priceRequested&&!changes)return null;
+ if(!changes&&!Object.keys(master_changes).length)return null;
+ return {changes:changes??{},master_changes,update_prices:changes!==null,allow_name_changes:options.master&&options.names};
+}
