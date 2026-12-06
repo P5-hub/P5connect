@@ -1,3 +1,4 @@
+import { orderPriceTranslations } from "./orderPriceTranslations";
 import { project as projectDe } from "./de/project";
 import { project as projectEn } from "./en/project";
 import { project as projectFr } from "./fr/project";
@@ -195,7 +196,7 @@ export const translationsByLang = {
     adminAccount: adminAccountDe,
     adminUsers: adminUsersDe,
     adminAktionen: adminAktionenDe,
-    adminBestellungen: adminBestellungenDe,
+    adminBestellungen: { ...adminBestellungenDe, priceCheck: orderPriceTranslations.de },
     adminProject: adminProjectDe,
     adminPromotions: adminPromotionsDe,
     adminPromotionDetail: adminPromotionDetailDe,
@@ -554,7 +555,7 @@ export const translationsByLang = {
     adminAccount: adminAccountEn,
     adminUsers: adminUsersEn,
     adminAktionen: adminAktionenEn,
-    adminBestellungen: adminBestellungenEn,
+    adminBestellungen: { ...adminBestellungenEn, priceCheck: orderPriceTranslations.en },
     adminProject: adminProjectEn,
     adminPromotions: adminPromotionsEn,
     adminPromotionDetail: adminPromotionDetailEn,
@@ -911,7 +912,7 @@ export const translationsByLang = {
     adminAccount: adminAccountFr,
     adminUsers: adminUsersFr,
     adminAktionen: adminAktionenFr,
-    adminBestellungen: adminBestellungenFr,
+    adminBestellungen: { ...adminBestellungenFr, priceCheck: orderPriceTranslations.fr },
     adminProject: adminProjectFr,
     adminPromotions: adminPromotionsFr,
     adminPromotionDetail: adminPromotionDetailFr,
@@ -1275,7 +1276,7 @@ export const translationsByLang = {
     adminAccount: adminAccountIt,
     adminUsers: adminUsersIt,
     adminAktionen: adminAktionenIt,
-    adminBestellungen: adminBestellungenIt,
+    adminBestellungen: { ...adminBestellungenIt, priceCheck: orderPriceTranslations.it },
     adminProject: adminProjectIt,
     adminPromotions: adminPromotionsIt,
     adminPromotionDetail: adminPromotionDetailIt,
@@ -1635,7 +1636,7 @@ export const translationsByLang = {
     adminAccount: adminAccountRm,
     adminUsers: adminUsersRm,
     adminAktionen: adminAktionenRm,
-    adminBestellungen: adminBestellungenRm,
+    adminBestellungen: { ...adminBestellungenRm, priceCheck: orderPriceTranslations.rm },
     adminProject: adminProjectRm,
     adminPromotions: adminPromotionsRm,
     adminPromotionDetail: adminPromotionDetailRm,

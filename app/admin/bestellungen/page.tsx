@@ -343,18 +343,18 @@ export default function AdminBestellungenListPage() {
       {!loading && !loadError && (
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
           <span className="text-gray-600">
-            Offen: <strong>{openPriceStats.total}</strong>
+            {t("adminBestellungen.priceCheck.open")}: <strong>{openPriceStats.total}</strong>
           </span>
           <span className="text-emerald-700">
-            Preis korrekt: <strong>{openPriceStats.correct}</strong>
+            {t("adminBestellungen.priceCheck.matched")}: <strong>{openPriceStats.correct}</strong>
           </span>
           {openPriceStats.accepted > 0 && (
             <span className="text-blue-700">
-              Manuell freigegeben: <strong>{openPriceStats.accepted}</strong>
+              {t("adminBestellungen.priceCheck.manual_approved")}: <strong>{openPriceStats.accepted}</strong>
             </span>
           )}
           <span className="text-orange-700">
-            Preis prüfen: <strong>{openPriceStats.review}</strong>
+            {t("adminBestellungen.priceCheck.review_required")}: <strong>{openPriceStats.review}</strong>
           </span>
         </div>
       )}
@@ -464,11 +464,11 @@ export default function AdminBestellungenListPage() {
           {t("adminBestellungen.onlyStandard")}
         </Button>
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium text-gray-500">Preisprüfung</span>
+          <span className="text-xs font-medium text-gray-500">{t("adminBestellungen.priceCheck.title")}</span>
           {([
-            ["alle", "Alle Preise"],
-            ["ok", "Preise OK"],
-            ["review", "Prüfen"],
+            ["alle", t("adminBestellungen.priceCheck.allPrices")],
+            ["ok", t("adminBestellungen.priceCheck.pricesOk")],
+            ["review", t("adminBestellungen.priceCheck.review")],
           ] as const).map(([value, label]) => (
             <Button
               key={value}
@@ -489,8 +489,7 @@ export default function AdminBestellungenListPage() {
         </p>
       ) : loadError ? (
         <p role="alert" className="text-sm text-red-600">
-          Bestellungen konnten nicht vollständig geladen werden.
-          Bitte erneut laden.
+          {t("adminBestellungen.priceCheck.loadError")}
         </p>
       ) : filtered.length === 0 ? (
         <p className="text-sm text-gray-500">
@@ -578,7 +577,7 @@ export default function AdminBestellungenListPage() {
                       : r.status === "rejected"
                       ? `❌ ${t("adminBestellungen.statusRejected")}`
                       : r.status === "cancelled"
-                      ? "Storniert"
+                      ? t("adminBestellungen.priceCheck.cancelled")
                       : `⏳ ${t("adminBestellungen.statusPending")}`}
                   </div>
                   <div className="mt-2">
