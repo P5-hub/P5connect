@@ -68,3 +68,16 @@ export function commitChanges(row:Comparison, decision:CommitDecision) {
  if(!Object.keys(changes).length&&(decision==='keep'||row.existingDealerPrice===row.calculatedDealerPrice))return null;
  return changes;
 }
+
+// New items: derive all persisted values from the signed/replayed source row.
+export function newProductPayload(row:Comparison, decision:CommitDecision, brand:string) {
+ if(row.status!=='new'||decision!=='calculate'||!['Sony','BRAVIA'].includes(brand)||!/^\d{13}$/.test(row.ean)||row.errors.length||row.warnings.length||typeof row.calculatedDealerPrice!=='number'||row.calculatedDealerPrice<=0)return null;
+ const values=Object.fromEntries(row.changes.map(c=>[c.field,c.next]));
+ const master:Record<string,string|number>={brand}; const changes:Record<string,number>={};
+ for(const f of ['product_name','sony_article','model','category','sds_pds','customer_article_number','description','origin','comment']){const v=values[f];if(typeof v==='string'&&v.trim())master[f]=v.trim();}
+ if(!master.sony_article||master.product_name!==master.sony_article||!master.model)return null;
+ for(const f of ['units_per_master_carton','units_per_palette']){const v=values[f];if(v!=null){if(typeof v!=='number'||!Number.isInteger(v)||v<0)return null;if(v>0)master[f]=v;}}
+ for(const f of commitPriceFields){const v=values[f];if(v!=null){if(typeof v!=='number'||!Number.isFinite(v)||v<0)return null;changes[f]=v;}}
+ if(['retail_price','wholesale_price','price_on_invoice','min_order_quantity'].some(f=>!(changes[f]>0)))return null;
+ return {action:'insert' as const,new_product:master,changes};
+}

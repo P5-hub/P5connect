@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { createServerClient } from '@supabase/ssr';
 import { POST as preview } from '../product-preview/route';
-import { commitChanges, maxCommitItems, type Comparison, type CommitDecision } from '@/lib/helpers/productPriceImport';
+import { commitChanges, newProductPayload, maxCommitItems, type Comparison, type CommitDecision } from '@/lib/helpers/productPriceImport';
 export const runtime='nodejs';
 type Selection={ean:string;decision:CommitDecision};
 export async function POST(req:NextRequest){
@@ -15,6 +15,7 @@ export async function POST(req:NextRequest){
  if(!['admin','superadmin'].includes(user.app_metadata?.role))return fail('forbidden',403);
  const form=await req.formData(),file=form.get('file');
  const snapshot=String(form.get('snapshot')??''),requestId=String(form.get('request_id')??''),validFrom=String(form.get('valid_from')??'');
+ const brand=String(form.get('brand')??'Sony');if(!['Sony','BRAVIA'].includes(brand))return fail('invalid_commit');
  let raw:unknown;try{raw=JSON.parse(String(form.get('selection')??''));}catch{return fail('invalid_commit');}
  if(!Array.isArray(raw)||raw.length<1||raw.length>maxCommitItems||raw.some(x=>!x||typeof x.ean!=='string'||!/^\d{13}$/.test(x.ean)||!['keep','calculate'].includes(x.decision)))return fail('invalid_commit');
  const selection:Selection[]=raw.map(x=>({ean:x.ean,decision:x.decision})).sort((a,b)=>a.ean.localeCompare(b.ean));
@@ -23,9 +24,9 @@ export async function POST(req:NextRequest){
  const admin=createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!,process.env.SUPABASE_SERVICE_ROLE_KEY!,{auth:{autoRefreshToken:false,persistSession:false}});
  const fileHash=createHash('sha256').update(Buffer.from(await file.arrayBuffer())).digest('hex');
  // Same request can safely return its original result even after prices changed.
- const {data:existing,error:lookupError}=await admin.from('product_price_imports').select('id,created_by,file_sha256,valid_from,status,metadata,updated_rows').eq('request_id',requestId).maybeSingle();
+ const {data:existing,error:lookupError}=await admin.from('product_price_imports').select('id,created_by,file_sha256,valid_from,status,metadata,updated_rows,inserted_rows').eq('request_id',requestId).maybeSingle();
  if(lookupError)return fail('database_error',500);
- if(existing){const items=existing.metadata?.items; if(existing.created_by!==user.id||existing.file_sha256!==fileHash||existing.valid_from!==validFrom||existing.status!=='committed'||!Array.isArray(items)||items.length!==selection.length||selection.some((x,i)=>items[i]?.ean!==x.ean||items[i]?.dealer_price_decision!==x.decision||items[i]?.snapshot!==snapshot))return fail('invalid_commit',409);return NextResponse.json({success:true,duplicate:true,import_id:existing.id,updated_rows:existing.updated_rows});}
+ if(existing){const items=existing.metadata?.items; if(existing.created_by!==user.id||existing.file_sha256!==fileHash||existing.valid_from!==validFrom||existing.status!=='committed'||!Array.isArray(items)||items.length!==selection.length||selection.some((x,i)=>items[i]?.ean!==x.ean||items[i]?.dealer_price_decision!==x.decision||items[i]?.snapshot!==snapshot||(items[i]?.action==='insert'&&items[i]?.new_product?.brand!==brand)))return fail('invalid_commit',409);return NextResponse.json({success:true,duplicate:true,import_id:existing.id,updated_rows:existing.updated_rows,inserted_rows:existing.inserted_rows});}
  const replay=new FormData();replay.append('file',file);
  const check=await preview(new NextRequest(req.url,{method:'POST',headers:{cookie:req.headers.get('cookie')??''},body:replay}));
  if(!check.ok)return fail('preview_error',409);
@@ -36,7 +37,14 @@ export async function POST(req:NextRequest){
  const rows=new Map((data.rows as Comparison[]).map(r=>[r.ean,r]));
  const items=[];
  for(const {ean,decision} of selection){
-   const row=rows.get(ean);const changes=row?commitChanges(row,decision):null;
+   const row=rows.get(ean);
+   if(row?.status==='new'){
+     const payload=newProductPayload(row,decision,brand);
+     if(!payload||data.timestamps?.[ean]!=null)return fail(`unsupported_row: ${ean}`,409);
+     items.push({ean,excel_row:row.rowNumber,dealer_price_decision:decision,snapshot,...payload});
+     continue;
+   }
+   const changes=row?commitChanges(row,decision):null;
    if(!row||!changes||typeof data.timestamps?.[ean]!=='string')return fail(`unsupported_row: ${ean}`,409);
    items.push({ean,excel_row:row.rowNumber,expected_updated_at:data.timestamps[ean],dealer_price_decision:decision,changes,snapshot});
  }
