@@ -10,6 +10,9 @@ import {
     Download,
 } from "lucide-react";
 import * as XLSX from "xlsx";
+import Link from "next/link";
+import { useI18n } from "@/lib/i18n/I18nProvider";
+import { productPriceLabels } from "@/lib/i18n/productPricePreview";
 import { createClient } from "@/utils/supabase/client";
 
 type ImportMode = "standard" | "campaign";
@@ -77,6 +80,8 @@ type ImportResult = {
 
 export default function PricingImportPage() {
     const supabase = createClient();
+    const { lang } = useI18n();
+    const productLabels = productPriceLabels[lang] ?? productPriceLabels.de;
 
     const [mode, setMode] = useState<ImportMode>("standard");
 
@@ -349,7 +354,7 @@ export default function PricingImportPage() {
             </div>
 
             <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
-                <div className="mb-4 grid gap-3 md:grid-cols-2">
+                <div className="mb-4 grid gap-3 md:grid-cols-3">
                     <button
                         type="button"
                         onClick={() => {
@@ -383,6 +388,10 @@ export default function PricingImportPage() {
                             Import in campaign_product_group_prices
                         </div>
                     </button>
+                    <Link href="/admin/pricing-import/products" className="rounded-xl border border-gray-200 bg-white px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50">
+                        <div className="font-semibold">{productLabels.title}</div>
+                        <div className="text-xs opacity-80">{productLabels.intro}</div>
+                    </Link>
                 </div>
 
                 <div

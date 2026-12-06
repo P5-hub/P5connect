@@ -1,0 +1,58 @@
+export const fields = {
+  ean: ['ean','ean code','barcode','gtin'],
+  category: ['kategorie','category'], customer_article_number: ['kunden artikelnummer','customer article number'],
+  model: ['modell','model','basic material'], sony_article: ['sonyartikel','sony artikel','sony article','cfm'],
+  sds_pds: ['sds/pds','sds pds'], retail_price: ['upe','uvp','rrp','retail price'],
+  wholesale_price: ['hrp','p2','wholesale price'], contract_discount_percent: ['vertrags-rabatt %','vertragsrabatt','contract discount','oid %'],
+  extra_discount_percent: ['zusatz-rabatt %','zusatzrabatt','extra discount','eoid %'], normal_purchase_price: ['normal ek','normal p3','normal purchase price'],
+  support_on_invoice: ['support auf rechnung','support on invoice'], price_on_invoice: ['preis auf rechnung','price on invoice','p3','poi'],
+  soa: ['soa'], tactical_support: ['taktischen support','tactical support'], vrg: ['vrb','vrg','recycling fee','take back levies'], suisa: ['suisa','copyright levies'],
+  min_order_quantity: ['mindest-menge','mindestmenge','moq'], units_per_master_carton: ['stk./ masterkt.','master carton qty'], units_per_palette: ['stk/ palette','pallet qty'],
+  origin: ['ursprung','origin'], comment: ['kommentar','comment'], description: ['beschreibung','description'],
+} as const;
+export type Field = keyof typeof fields;
+export type Value = string | number | null;
+export type Mapping = Partial<Record<Field, number>>;
+export type Product = {product_id:number; ean:string; product_name:string; active:boolean|null} & Partial<Record<Field|'dealer_invoice_price',Value>>;
+export const fieldKeys = Object.keys(fields) as Field[];
+const numeric = new Set<Field>(['retail_price','wholesale_price','contract_discount_percent','extra_discount_percent','normal_purchase_price','support_on_invoice','price_on_invoice','tactical_support','vrg','suisa','min_order_quantity','units_per_master_carton','units_per_palette']);
+const percent = new Set<Field>(['contract_discount_percent','extra_discount_percent']);
+export const norm = (v:unknown) => String(v??'').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]/g,'');
+export const text = (v:unknown) => String(v??'').trim();
+export const cents = (v:number) => Math.round((v+Number.EPSILON)*100)/100;
+// Inverse of existing calcPOI; EP only, not a generic distributor rule.
+export const epDealerPrice = (poi:number) => cents(poi*0.92/0.865/0.97);
+export function autoMap(headers:unknown[]):Mapping {
+ const out:Mapping={}; for(const f of fieldKeys){const names=[f,...fields[f]].map(norm);const hits=headers.map((h,i)=>names.includes(norm(h))?i:-1).filter(i=>i>=0);if(hits.length===1)out[f]=hits[0];} return out;
+}
+export function parseValue(f:Field,v:unknown,format:string):Value {
+ if(v==null||text(v)==='')return null;
+ if(!numeric.has(f))return text(v);
+ const s=text(v).replace(/CHF/gi,'').replace(/[\s’']/g,'').replace(',','.');
+ if(!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?$/.test(s))throw Error(f);
+ let n=Number(s.replace('%','')); if(percent.has(f)&&typeof v==='number'&&format.includes('%'))n*=100;
+ if(!Number.isFinite(n)||n<0||(percent.has(f)&&n>100))throw Error(f);
+ if(['min_order_quantity','units_per_master_carton','units_per_palette'].includes(f)&&!Number.isInteger(n))throw Error(f);
+ if(s.endsWith('%')&&!percent.has(f))throw Error(f);
+ return cents(n);
+}
+export type SourceRow={rowNumber:number;values:Partial<Record<Field,Value>>;warnings:string[];errors:string[]};
+export type Change={field:Field|'dealer_invoice_price'|'product_name';old:Value;next:Value;kind:'price'|'master'};
+export type Comparison={rowNumber:number;ean:string;name:string;category:string;status:'new'|'inactive'|'changed'|'same'|'error';changes:Change[];warnings:string[];errors:string[];existingDealerPrice:Value;calculatedDealerPrice:Value};
+export function compareRows(rows:SourceRow[],products:Product[],allowFormula:boolean):Comparison[]{
+ const byEan=new Map(products.map(p=>[p.ean,p])); const counts=new Map<string,number>();
+ for(const r of rows){const e=text(r.values.ean);if(e)counts.set(e,(counts.get(e)??0)+1);}
+ return rows.map(r=>{const v=r.values,e=text(v.ean),p=byEan.get(e),warnings=[...r.warnings],errors=[...r.errors],changes:Change[]=[];
+ if(!e||!/^\d{8,14}$/.test(e))errors.push('invalid_ean');else if(e.length!==13)warnings.push('ean_length');
+ if((counts.get(e)??0)>1)errors.push('duplicate_ean');
+ if(!p&&!text(v.sony_article))errors.push('missing_article');
+ if(p&&text(v.sony_article)&&text(p.sony_article)&&text(v.sony_article)!==text(p.sony_article))warnings.push('article_mismatch');
+ for(const f of fieldKeys){if(f==='ean'||v[f]==null)continue;const next=v[f]!,old=p?.[f]??null;const same=typeof next==='number'?old!=null&&Number.isFinite(Number(old))&&cents(Number(old))===next:typeof old==='string'&&old.trim()===next;if(!same)changes.push({field:f,old,next,kind:numeric.has(f)&&!['min_order_quantity','units_per_master_carton','units_per_palette'].includes(f)?'price':'master'});}
+ if(!p&&text(v.sony_article))changes.push({field:'product_name',old:null,next:text(v.sony_article),kind:'master'});
+ const old=p?.dealer_invoice_price??null,oldPoi=Number(p?.price_on_invoice??0),newPoi=Number(v.price_on_invoice??0);
+ const calc=allowFormula&&newPoi>0?epDealerPrice(newPoi):null;
+ if(calc!==null){if(p&&old!=null&&oldPoi>0&&Math.abs(cents(Number(old))-epDealerPrice(oldPoi))>0.011)warnings.push('manual_price');else if(p&&(old==null||oldPoi<=0))warnings.push('missing_old_price');else if(old==null||cents(Number(old))!==calc)changes.push({field:'dealer_invoice_price',old,next:calc,kind:'price'});}
+ if(v.price_on_invoice==null||newPoi<=0)warnings.push('missing_poi');
+ return {rowNumber:r.rowNumber,ean:e,name:p?.product_name||text(v.sony_article)||text(v.model),category:text(v.category??p?.category),status:errors.length?'error':!p?'new':p.active!==true?'inactive':changes.length?'changed':'same',changes,warnings:[...new Set(warnings)],errors:[...new Set(errors)],existingDealerPrice:old,calculatedDealerPrice:calc};
+ });
+}
