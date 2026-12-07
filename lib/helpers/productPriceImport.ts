@@ -111,8 +111,19 @@ export function newProductPayload(row:Comparison, decision:CommitDecision, brand
 // Existing products: selected fields only, derived from the server-replayed preview.
 export type ImportOptions={prices:boolean;master:boolean;names:boolean};
 const masterFields=new Set(['model','category','sds_pds','customer_article_number','description','origin','units_per_master_carton','units_per_palette']);
+// An exact Sony .SYH suffix omission is allowed only for price-only updates.
+// Keep both stored article names intact; unrelated article mismatches still block.
+export function hasBlockingExistingWarning(row:Comparison,options:ImportOptions):boolean {
+ const article=row.changes.find(c=>c.field==='sony_article');
+ const suffixOnly=options.prices&&!options.master&&!options.names&&
+  canonicalImportEan(row.ean)===row.ean&&typeof article?.old==='string'&&
+  typeof article.next==='string'&&/^[A-Z0-9-]+$/.test(article.next)&&
+  article.old===`${article.next}.SYH`;
+ return row.warnings.some(w=>!['manual_price','missing_old_price','missing_poi'].includes(w)&&
+  !(w==='article_mismatch'&&((options.master&&options.names)||suffixOnly)));
+}
 export function existingProductPayload(row:Comparison,decision:CommitDecision,options:ImportOptions){
- if(!['changed','same'].includes(row.status)||!/^\d{13}$/.test(row.ean)||row.errors.length||row.warnings.some(w=>!['manual_price','missing_old_price','missing_poi'].includes(w)&&!(w==='article_mismatch'&&options.master&&options.names)))return null;
+ if(!['changed','same'].includes(row.status)||!/^\d{13}$/.test(row.ean)||row.errors.length||hasBlockingExistingWarning(row,options))return null;
  const master_changes:Record<string,string|number>={};
  if(options.master)for(const c of row.changes){
   if(!masterFields.has(c.field)&&!(options.names&&c.field==='sony_article'))continue;
