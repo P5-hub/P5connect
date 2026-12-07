@@ -54,6 +54,10 @@ export function autoMap(headers:unknown[]):Mapping {
 export function parseValue(f:Field,v:unknown,format:string):Value {
  if(v==null||text(v)==='')return null;
  if(!numeric.has(f))return text(v);
+ // Excel arithmetic can leave tiny residuals (e.g. 3.55e-15 CHF).
+ // Only native numeric monetary cells qualify; never repair text or quantities.
+ if(typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<1e-8&&
+    ['retail_price','wholesale_price','normal_purchase_price','support_on_invoice','price_on_invoice','tactical_support','vrg','suisa'].includes(f))return 0;
  const s=text(v).replace(/CHF/gi,'').replace(/[\s’']/g,'').replace(',','.');
  if(!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?$/.test(s))throw Error(f);
  let n=Number(s.replace('%','')); if(percent.has(f)&&typeof v==='number'&&format.includes('%'))n*=100;
