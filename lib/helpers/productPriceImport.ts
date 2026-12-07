@@ -102,3 +102,23 @@ export function existingProductPayload(row:Comparison,decision:CommitDecision,op
  if(!changes&&!Object.keys(master_changes).length)return null;
  return {changes:changes??{},master_changes,update_prices:changes!==null,allow_name_changes:options.master&&options.names};
 }
+
+// Resolve saved labels rather than column positions; refuse ambiguity and known conflicting labels.
+export function resolveProfileMapping(headers:unknown[], saved:unknown):Mapping|null {
+ if(!saved||typeof saved!=='object'||Array.isArray(saved))return null;
+ const entries=Object.entries(saved);const result:Mapping={};const used=new Set<number>();
+ for(const [key,label] of entries){
+  if(!fieldKeys.includes(key as Field)||typeof label!=='string'||!norm(label))return null;
+  const f=key as Field;
+  const matches=headers.map((h,i)=>norm(h)===norm(label)?i:-1).filter(i=>i>=0);
+  if(matches.length!==1||used.has(matches[0]))return null;
+  const owners=fieldKeys.filter(k=>[k,...fields[k]].some(a=>norm(a)===norm(label)));
+  if(owners.length&&!owners.includes(f))return null;
+  result[f]=matches[0];used.add(matches[0]);
+ }
+ if(result.ean===undefined||result.price_on_invoice===undefined)return null;
+ // Never silently ignore a newly recognised column or another recognised alias.
+ const automatic=autoMap(headers);
+ for(const f of fieldKeys){const aliases=[f,...fields[f]].map(norm);if(headers.filter(h=>aliases.includes(norm(h))).length>1)return null;if(automatic[f]!==undefined&&automatic[f]!==result[f])return null;}
+ return result;
+}
