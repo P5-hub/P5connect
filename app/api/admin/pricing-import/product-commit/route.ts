@@ -31,7 +31,7 @@ export async function POST(req:NextRequest){
  const {data:existing,error:lookupError}=await admin.from('product_price_imports').select('id,created_by,file_sha256,valid_from,status,metadata,updated_rows,inserted_rows').eq('request_id',requestId).maybeSingle();
  if(lookupError)return fail('database_error',500);
  if(existing){const items=existing.metadata?.items; if(existing.created_by!==user.id||existing.file_sha256!==fileHash||existing.valid_from!==validFrom||existing.status!=='committed'||!Array.isArray(items)||items.length!==selection.length||selection.some((x,i)=>items[i]?.ean!==x.ean||items[i]?.dealer_price_decision!==x.decision||items[i]?.snapshot!==snapshot||(items[i]?.options?.prices!==options.prices||items[i]?.options?.master!==options.master||items[i]?.options?.names!==options.names)||(items[i]?.action==='insert'&&items[i]?.new_product?.brand!==brand)))return fail('invalid_commit',409);return NextResponse.json({success:true,duplicate:true,import_id:existing.id,updated_rows:existing.updated_rows,inserted_rows:existing.inserted_rows});}
- const replay=new FormData();replay.append('file',file);const profileId=String(form.get('profile_id')??'');if(profileId)replay.append('profile_id',profileId);
+ const replay=new FormData();replay.append('file',file);replay.append('distributor','ep');const profileId=String(form.get('profile_id')??'');if(profileId)replay.append('profile_id',profileId);
  const check=await preview(new NextRequest(req.url,{method:'POST',headers:{cookie:req.headers.get('cookie')??''},body:replay}));
  if(!check.ok)return fail('preview_error',409);
  const data=await check.json();

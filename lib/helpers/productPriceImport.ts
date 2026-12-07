@@ -38,7 +38,7 @@ export function parseValue(f:Field,v:unknown,format:string):Value {
 }
 export type SourceRow={rowNumber:number;values:Partial<Record<Field,Value>>;warnings:string[];errors:string[]};
 export type Change={field:Field|'dealer_invoice_price'|'product_name';old:Value;next:Value;kind:'price'|'master'};
-export type Comparison={rowNumber:number;ean:string;name:string;category:string;status:'new'|'inactive'|'changed'|'same'|'error';changes:Change[];warnings:string[];errors:string[];existingDealerPrice:Value;calculatedDealerPrice:Value};
+export type Comparison={distributorPriceMissing?:boolean;rowNumber:number;ean:string;name:string;category:string;status:'new'|'inactive'|'changed'|'same'|'error';changes:Change[];warnings:string[];errors:string[];existingDealerPrice:Value;calculatedDealerPrice:Value};
 export function compareRows(rows:SourceRow[],products:Product[],allowFormula:boolean):Comparison[]{
  const byEan=new Map(products.map(p=>[p.ean,p])); const counts=new Map<string,number>();
  for(const r of rows){const e=text(r.values.ean);if(e)counts.set(e,(counts.get(e)??0)+1);}

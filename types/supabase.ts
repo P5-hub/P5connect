@@ -2345,6 +2345,10 @@ export type Database = {
           name: string
           notes: string | null
           phone: string | null
+          price_import_enabled: boolean
+          price_import_factor: number | null
+          price_import_rule: string
+          price_import_sync_products: boolean
           updated_at: string | null
           website: string | null
         }
@@ -2360,6 +2364,10 @@ export type Database = {
           name: string
           notes?: string | null
           phone?: string | null
+          price_import_enabled?: boolean
+          price_import_factor?: number | null
+          price_import_rule?: string
+          price_import_sync_products?: boolean
           updated_at?: string | null
           website?: string | null
         }
@@ -2374,6 +2382,10 @@ export type Database = {
           name?: string
           notes?: string | null
           phone?: string | null
+          price_import_enabled?: boolean
+          price_import_factor?: number | null
+          price_import_rule?: string
+          price_import_sync_products?: boolean
           updated_at?: string | null
           website?: string | null
         }
