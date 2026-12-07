@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { createServerClient } from '@supabase/ssr';
 import * as XLSX from 'xlsx';
-import { autoMap, compareRows, commitPriceFields, fieldKeys, resolveProfileMapping, parseValue, text, type Mapping, type SourceRow, type Product } from '@/lib/helpers/productPriceImport';
+import { autoMap, compareRows, commitPriceFields, fieldKeys, fields, norm, resolveProfileMapping, parseValue, text, type Mapping, type SourceRow, type Product } from '@/lib/helpers/productPriceImport';
 export const runtime='nodejs';
 export async function POST(req:NextRequest){
  const fail=(error:string,status=400)=>NextResponse.json({error},{status});
@@ -36,7 +36,25 @@ export async function POST(req:NextRequest){
  if(header<0)return NextResponse.json({needsMapping:true,sheets:wb.SheetNames,sheet:sheetName,header:1,headers:rowAt(0).map(text),mapping:{},rows:[],metadata:[],formula:false});
  const headers=rowAt(header).map(text);let mapping=autoMap(headers);
  if(form.get('mapping')){const raw=JSON.parse(String(form.get('mapping')));if(!raw||typeof raw!=='object'||Array.isArray(raw))return fail('invalid_mapping');mapping={};const seen=new Set<number>();for(const f of fieldKeys){if(raw[f]===undefined)continue;const n=raw[f];if(!Number.isInteger(n)||n<0||n>=headers.length||seen.has(n))return fail('invalid_mapping');mapping[f]=n;seen.add(n);}}
- if(profile){const resolved=resolveProfileMapping(headers,profile.column_mapping);if(!resolved)return fail('profile_mapping_mismatch',409);mapping=resolved;}
+ if(profile){const resolved=resolveProfileMapping(headers,profile.column_mapping);if(!resolved){
+  const saved=profile.column_mapping;
+  const problems:string[]=[];
+  const used=new Set<number>();
+  if(!saved||typeof saved!=='object'||Array.isArray(saved))problems.push('invalid saved mapping object');
+  else for(const [key,label] of Object.entries(saved)){
+   const f=fieldKeys.find(k=>k===key);
+   if(!f||typeof label!=='string'||!norm(label)){problems.push('invalid field: '+key);continue;}
+   const hits=headers.map((h,i)=>norm(h)===norm(label)?i:-1).filter(i=>i>=0);
+   if(hits.length!==1){problems.push(`${key}: ${label} (${hits.length} matches)`);continue;}
+   if(used.has(hits[0]))problems.push('duplicate assignment: '+key);
+   used.add(hits[0]);
+   const owners=fieldKeys.filter(k=>[k,...fields[k]].some(a=>norm(a)===norm(label)));
+   if(owners.length&&!owners.includes(f))problems.push('conflicting alias: '+key);
+  }
+  for(const f of fieldKeys){const aliases=[f,...fields[f]].map(norm);const hits=headers.filter(h=>aliases.includes(norm(h)));if(hits.length>1)problems.push('ambiguous header: '+f);if(mapping[f]!==undefined&&norm(headers[mapping[f]!])!==norm(saved?.[f]))problems.push('automatic mapping differs: '+f);}
+  if(!saved?.ean||!saved?.price_on_invoice)problems.push('missing EAN/P3');
+  return fail('profile_mapping_mismatch: '+(problems.join('; ')||'unclassified mapping mismatch'),409);
+ }mapping=resolved;}
  const metadata=Array.from({length:header},(_,r)=>rowAt(r).map(text).filter(Boolean).join(' | ')).filter(Boolean);
  const meta=metadata.join('\n');const formula=isEp&&dist.price_import_enabled===true&&dist.price_import_rule==='ep_formula'&&dist.price_import_sync_products===true&&/Kunde:\s*CH EP Lager\b/i.test(meta)&&/CHF\b/i.test(meta)&&/vRB-Abgaben:\s*Nein/i.test(meta)&&/SUISA-Abgaben:\s*Nein/i.test(meta);
  const base={distributorCode,profileId:profile?.id??null,profileRevision:profile?.updated_at??null,sheets:wb.SheetNames,sheet:sheetName,header:header+1,headers,mapping,metadata,formula};
