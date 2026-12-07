@@ -1,9 +1,9 @@
-import { createHash, createHmac } from 'node:crypto';
+    import { createHash, createHmac } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { createServerClient } from '@supabase/ssr';
 import * as XLSX from 'xlsx';
-import { autoMap, compareRows, commitPriceFields, fieldKeys, fields, norm, resolveProfileMapping, parseValue, text, type Mapping, type SourceRow, type Product } from '@/lib/helpers/productPriceImport';
+import { autoMap, compareRows, importEanLookupKeys, reconcileImportEans, commitPriceFields, fieldKeys, fields, norm, resolveProfileMapping, parseValue, text, type Mapping, type SourceRow, type Product } from '@/lib/helpers/productPriceImport';
 export const runtime='nodejs';
 export async function POST(req:NextRequest){
  const fail=(error:string,status=400)=>NextResponse.json({error},{status});
@@ -62,8 +62,9 @@ export async function POST(req:NextRequest){
  const source:SourceRow[]=[];
  for(let r=header+1;r<=range.e.r;r++){const vals=rowAt(r);if(!vals.some(v=>text(v)))continue;const row:SourceRow={rowNumber:r+1,values:{},warnings:[],errors:[]};for(const f of fieldKeys){const c=mapping[f];if(c===undefined)continue;const cell=sheet[XLSX.utils.encode_cell({r,c})];try{row.values[f]=parseValue(f,cell?.v,cell?.z??'');if(f==='ean'&&typeof cell?.v==='number'&&!Number.isSafeInteger(cell.v))row.errors.push('invalid_ean');if(cell?.t==='e')row.errors.push(f);}catch{row.errors.push(f);}}source.push(row);}
  if(source.length>5000)return fail('invalid_file');
- const eans=[...new Set(source.map(r=>text(r.values.ean)).filter(e=>/^\d{8,14}$/.test(e)))];const products:Product[]=[];
+ const eans=[...new Set(source.flatMap(r=>importEanLookupKeys(r.values.ean)))];const products:Product[]=[];
  for(let i=0;i<eans.length;i+=100){const {data,error}=await admin.from('products').select('product_id,product_name,active,updated_at,dealer_invoice_price,'+fieldKeys.join(',')).in('ean',eans.slice(i,i+100));if(error)return fail('database_error',500);products.push(...(data??[]) as unknown as Product[]);}
+ reconcileImportEans(source,products);
  // Non-EP: use only the distributor's own currently effective prices.
  // Shared product fields identify the item, not its distributor price.
  const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Zurich',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());

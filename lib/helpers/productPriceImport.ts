@@ -19,6 +19,32 @@ const numeric = new Set<Field>(['retail_price','wholesale_price','contract_disco
 const percent = new Set<Field>(['contract_discount_percent','extra_discount_percent']);
 export const norm = (v:unknown) => String(v??'').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]/g,'');
 export const text = (v:unknown) => String(v??'').trim();
+// Only 11/12-digit legacy representations of GTIN-13 are repaired here.
+// Do not infer a new product identity from a shortened input.
+export function canonicalImportEan(value:unknown):string|null {
+ const raw=text(value);
+ if(!/^\d{11,13}$/.test(raw))return null;
+ const ean=raw.padStart(13,'0');
+ if(/^0+$/.test(ean))return null;
+ const sum=[...ean].reduce((n,c,i)=>n+Number(c)*(i%2===0?1:3),0);
+ return sum%10===0?ean:null;
+}
+export function importEanLookupKeys(value:unknown):string[] {
+ const raw=text(value), canonical=canonicalImportEan(raw);
+ if(!canonical)return /^\d{8,14}$/.test(raw)?[raw]:[];
+ return [...new Set([canonical, ...[12,11].map(n=>canonical.slice(-n)).filter(s=>s.padStart(13,'0')===canonical)])];
+}
+export function reconcileImportEans(rows:SourceRow[],products:Product[]):void {
+ const byEan=new Map(products.map(p=>[p.ean,p]));
+ for(const row of rows){
+  const raw=text(row.values.ean),canonical=canonicalImportEan(raw);
+  if(!canonical){if(/^\d{11,13}$/.test(raw))row.errors.push('invalid_ean');continue;}
+  const matches=importEanLookupKeys(raw).filter(e=>byEan.has(e));
+  // Even full-length input must not create a duplicate of a legacy product.
+  if(matches.length>1||(matches.length===1&&matches[0]!==canonical)||(raw!==canonical&&matches.length!==1))row.errors.push('invalid_ean');
+  row.values.ean=canonical;
+ }
+}
 export const cents = (v:number) => Math.round((v+Number.EPSILON)*100)/100;
 // Inverse of existing calcPOI; EP only, not a generic distributor rule.
 export const epDealerPrice = (poi:number) => cents(poi*0.92/0.865/0.97);
