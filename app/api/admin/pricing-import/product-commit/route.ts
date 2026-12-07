@@ -37,7 +37,12 @@ export async function POST(req:NextRequest){
  const data=await check.json();
  if(!data.formula||data.needsMapping||data.snapshot!==snapshot)return fail('stale_preview',409);
  const month=(data.metadata as string[]).join(' ').match(/Gültig für:\s*(0[1-9]|1[0-2])-(\d{4})/i);
- if(!month||validFrom!==`${month[2]}-${month[1]}-01`)return fail('invalid_commit');
+ // A compensating correction may already have opened a newer price period.
+ // The month start stays the default; today's date is also permitted for this month's list.
+ const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Zurich',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+ const part=(key:string)=>parts.find(p=>p.type===key)?.value??'';
+ const today=`${part('year')}-${part('month')}-${part('day')}`;
+ if(!month||(validFrom!==`${month[2]}-${month[1]}-01`&&(validFrom!==today||today.slice(0,7)!==`${month[2]}-${month[1]}`)))return fail('invalid_commit');
  const rows=new Map((data.rows as Comparison[]).map(r=>[r.ean,r]));
  const items=[];
  for(const {ean,decision} of selection){

@@ -6,8 +6,9 @@ export const dynamic = 'force-dynamic';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const date = /^\d{4}-\d{2}-\d{2}$/;
 const batchFields = 'id,distributor_id,file_name,valid_from,currency,status,selected_rows,updated_rows,inserted_rows,skipped_rows,created_by,created_at,committed_at';
-type ImportKind = 'prices'|'master'|'combined'|'new'|'mixed'|'unknown';
+type ImportKind = 'prices'|'master'|'combined'|'new'|'mixed'|'unknown'|'restore';
 function importKind(metadata:unknown):ImportKind {
+ if(typeof (metadata as {restore_source_id?:unknown}|null)?.restore_source_id==='string')return 'restore';
  const items=(metadata as {items?:unknown[]}|null)?.items;
  if(!Array.isArray(items)||!items.length)return 'unknown';
  let prices=false,master=false,created=false,updated=false;
